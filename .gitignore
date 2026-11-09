@@ -1,0 +1,95 @@
+# Keep the AI Agent source code and the files needed to install/run it.
+# Ignore local secrets and machine-specific configuration.
+.env
+.env.*
+!.env.example
+*.local
+
+# Python virtual environments, bytecode and caches
+.venv/
+venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+
+# Python build / packaging output
+build/
+dist/
+.eggs/
+*.egg
+*.egg-info/
+wheels/
+pip-wheel-metadata/
+
+# Node.js installations, package-manager caches and build output
+**/node_modules/
+**/.npm/
+**/.pnpm-store/
+**/.yarn/
+**/.vite/
+**/dist/
+**/build/
+frontend/coverage/
+
+# Runtime data (keep empty directory placeholders)
+data/database/*
+!data/database/.gitkeep
+data/workspaces/*
+!data/workspaces/.gitkeep
+data/logs/*
+!data/logs/.gitkeep
+data/cache/*
+!data/cache/.gitkeep
+data/backups/*
+!data/backups/.gitkeep
+
+# Logs and temporary files
+*.log
+logs/
+tmp/
+temp/
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+
+# Large downloaded installers, archives and model files
+*.exe
+*.msi
+*.msp
+*.msix
+*.appx
+*.dmg
+*.iso
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
+*.gz
+*.gguf
+*.safetensors
+*.pt
+*.pth
+*.onnx

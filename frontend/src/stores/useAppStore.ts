@@ -1,0 +1,113 @@
+import { create } from 'zustand';
+import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting } from '../types';
+
+interface AppState {
+  // Navigation
+  currentView: 'dashboard' | 'workspace' | 'settings';
+  setCurrentView: (view: 'dashboard' | 'workspace' | 'settings') => void;
+
+  // Projects
+  projects: Project[];
+  activeProject: Project | null;
+  setProjects: (projects: Project[]) => void;
+  setActiveProject: (project: Project | null) => void;
+
+  // Sessions
+  sessions: Session[];
+  activeSession: Session | null;
+  setSessions: (sessions: Session[]) => void;
+  setActiveSession: (session: Session | null) => void;
+
+  // Active Workspace Files & Editor
+  openFiles: { path: string; content: string; originalContent?: string; isDirty?: boolean }[];
+  activeFilePath: string | null;
+  fileTree: FileItem[];
+  setFileTree: (tree: FileItem[]) => void;
+  openFile: (path: string, content: string) => void;
+  closeFile: (path: string) => void;
+  setActiveFilePath: (path: string) => void;
+  updateFileContent: (path: string, content: string) => void;
+
+  // Git State
+  gitStatus: GitStatus | null;
+  gitDiff: string;
+  setGitStatus: (status: GitStatus | null) => void;
+  setGitDiff: (diff: string) => void;
+
+  // Agent Chat & Task
+  messages: Message[];
+  activeTask: Task | null;
+  pendingApproval: any | null;
+  setMessages: (messages: Message[]) => void;
+  addMessage: (msg: Message) => void;
+  setActiveTask: (task: Task | null) => void;
+  setPendingApproval: (approval: any | null) => void;
+
+  // Usage & Providers
+  usageRecords: UsageRecord[];
+  providerSettings: ProviderSetting[];
+  setUsageRecords: (records: UsageRecord[]) => void;
+  setProviderSettings: (settings: ProviderSetting[]) => void;
+}
+
+export const useAppStore = create<AppState>((set) => ({
+  currentView: 'dashboard',
+  setCurrentView: (view) => set({ currentView: view }),
+
+  projects: [],
+  activeProject: null,
+  setProjects: (projects) => set({ projects }),
+  setActiveProject: (project) => set({ activeProject: project }),
+
+  sessions: [],
+  activeSession: null,
+  setSessions: (sessions) => set({ sessions }),
+  setActiveSession: (session) => set({ activeSession: session }),
+
+  openFiles: [],
+  activeFilePath: null,
+  fileTree: [],
+  setFileTree: (tree) => set({ fileTree: tree }),
+  openFile: (path, content) =>
+    set((state) => {
+      const exists = state.openFiles.some((f) => f.path === path);
+      if (!exists) {
+        return {
+          openFiles: [...state.openFiles, { path, content, originalContent: content, isDirty: false }],
+          activeFilePath: path,
+        };
+      }
+      return { activeFilePath: path };
+    }),
+  closeFile: (path) =>
+    set((state) => {
+      const remaining = state.openFiles.filter((f) => f.path !== path);
+      const nextActive = remaining.length > 0 ? remaining[remaining.length - 1].path : null;
+      return { openFiles: remaining, activeFilePath: nextActive };
+    }),
+  setActiveFilePath: (path) => set({ activeFilePath: path }),
+  updateFileContent: (path, content) =>
+    set((state) => ({
+      openFiles: state.openFiles.map((f) =>
+        f.path === path ? { ...f, content, isDirty: content !== f.originalContent } : f
+      ),
+    })),
+
+  gitStatus: null,
+  gitDiff: '',
+  setGitStatus: (status) => set({ gitStatus: status }),
+  setGitDiff: (diff) => set({ gitDiff: diff }),
+
+  messages: [],
+  activeTask: null,
+  pendingApproval: null,
+  setMessages: (messages) => set({ messages }),
+  addMessage: (msg) => set((state) => ({ messages: [...state.messages, msg] })),
+  setActiveTask: (task) => set({ activeTask: task }),
+  setPendingApproval: (approval) => set({ pendingApproval: approval }),
+
+  usageRecords: [],
+  providerSettings: [],
+  setUsageRecords: (records) => set({ usageRecords: records }),
+  setProviderSettings: (settings) => set({ providerSettings: settings }),
+}));

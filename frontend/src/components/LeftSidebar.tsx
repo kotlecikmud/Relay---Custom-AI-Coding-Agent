@@ -1,0 +1,224 @@
+import React, { useState } from 'react';
+import { useAppStore } from '../stores/useAppStore';
+import { api } from '../services/api';
+import { Folder, FileCode, ChevronRight, ChevronDown, GitBranch, Plus, MessageSquare } from 'lucide-react';
+import type { FileItem } from '../types';
+
+export const LeftSidebar: React.FC = () => {
+  const {
+    activeProject,
+    sessions,
+    activeSession,
+    fileTree,
+    gitStatus,
+    openFile,
+    setActiveSession,
+    setSessions,
+  } = useAppStore();
+
+  const [activeTab, setActiveTab] = useState<'files' | 'git' | 'sessions'>('files');
+  const [newSessionTitle, setNewSessionTitle] = useState('');
+  const [showNewSession, setShowNewSession] = useState(false);
+
+  const handleCreateSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProject || !newSessionTitle.trim()) return;
+    const sess = await api.createSession({
+      project_id: activeProject.id,
+      title: newSessionTitle.trim(),
+    });
+    setSessions([sess, ...sessions]);
+    setActiveSession(sess);
+    setNewSessionTitle('');
+    setShowNewSession(false);
+  };
+
+  const handleFileClick = async (item: FileItem) => {
+    if (item.type === 'file' && activeProject) {
+      try {
+        const res = await api.getFile(activeProject.id, item.path);
+        openFile(item.path, res.content);
+      } catch (err) {
+        console.error('Failed to read file', err);
+      }
+    }
+  };
+
+  const renderTree = (items: FileItem[], depth = 0) => {
+    return items.map((item) => (
+      <TreeItem key={item.path} item={item} depth={depth} onSelect={handleFileClick} />
+    ));
+  };
+
+  return (
+    <div className="w-64 bg-slate-950 border-r border-slate-800 flex flex-col h-full text-slate-300 select-none">
+      {/* Workspace Header */}
+      <div className="p-3 border-b border-slate-800 flex items-center justify-between">
+        <div className="truncate">
+          <h2 className="text-sm font-semibold text-slate-100 truncate">{activeProject?.name || 'Workspace'}</h2>
+          <p className="text-[11px] text-slate-500 truncate">{activeProject?.path}</p>
+        </div>
+      </div>
+
+      {/* Navigation Tabs */}
+      <div className="flex border-b border-slate-800 text-xs">
+        <button
+          onClick={() => setActiveTab('files')}
+          className={`flex-1 py-2 text-center border-b-2 font-medium transition-colors ${
+            activeTab === 'files' ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          Files
+        </button>
+        <button
+          onClick={() => setActiveTab('git')}
+          className={`flex-1 py-2 text-center border-b-2 font-medium transition-colors ${
+            activeTab === 'git' ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          Git
+        </button>
+        <button
+          onClick={() => setActiveTab('sessions')}
+          className={`flex-1 py-2 text-center border-b-2 font-medium transition-colors ${
+            activeTab === 'sessions' ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          Sessions
+        </button>
+      </div>
+
+      {/* Tab Content */}
+      <div className="flex-1 overflow-y-auto p-2">
+        {activeTab === 'files' && (
+          <div className="space-y-0.5">{renderTree(fileTree)}</div>
+        )}
+
+        {activeTab === 'git' && (
+          <div className="space-y-4 text-xs">
+            <div>
+              <span className="text-slate-500 uppercase font-semibold text-[10px]">Current Branch</span>
+              <div className="flex items-center gap-1.5 mt-1 text-slate-200 font-mono">
+                <GitBranch className="w-3.5 h-3.5 text-indigo-400" />
+                {gitStatus?.branch || 'main'}
+              </div>
+            </div>
+
+            <div>
+              <span className="text-slate-500 uppercase font-semibold text-[10px]">Changed Files</span>
+              {gitStatus?.modified && gitStatus.modified.length > 0 ? (
+                <div className="mt-1 space-y-1">
+                  {gitStatus.modified.map((f) => (
+                    <div key={f} className="text-amber-400 truncate font-mono text-[11px]">
+                      M {f}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-slate-500 text-[11px] mt-1">Working tree clean</p>
+              )}
+            </div>
+
+            {gitStatus?.untracked && gitStatus.untracked.length > 0 && (
+              <div>
+                <span className="text-slate-500 uppercase font-semibold text-[10px]">Untracked Files</span>
+                <div className="mt-1 space-y-1">
+                  {gitStatus.untracked.map((f) => (
+                    <div key={f} className="text-emerald-400 truncate font-mono text-[11px]">
+                      ? {f}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'sessions' && (
+          <div className="space-y-2">
+            <div className="flex justify-between items-center mb-1">
+              <span className="text-[10px] uppercase font-semibold text-slate-500">Active Sessions</span>
+              <button
+                onClick={() => setShowNewSession(!showNewSession)}
+                className="text-slate-400 hover:text-white p-0.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {showNewSession && (
+              <form onSubmit={handleCreateSession} className="mb-2 space-y-1">
+                <input
+                  type="text"
+                  placeholder="Session title..."
+                  value={newSessionTitle}
+                  onChange={(e) => setNewSessionTitle(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 focus:outline-none"
+                />
+              </form>
+            )}
+
+            <div className="space-y-1">
+              {sessions.map((sess) => (
+                <button
+                  key={sess.id}
+                  onClick={() => setActiveSession(sess)}
+                  className={`w-full text-left px-2 py-1.5 rounded text-xs flex items-center gap-2 truncate transition-colors ${
+                    activeSession?.id === sess.id
+                      ? 'bg-indigo-600 text-white font-medium'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{sess.title}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const TreeItem: React.FC<{ item: FileItem; depth: number; onSelect: (item: FileItem) => void }> = ({
+  item,
+  depth,
+  onSelect,
+}) => {
+  const [expanded, setExpanded] = useState(false);
+
+  if (item.type === 'directory') {
+    return (
+      <div>
+        <div
+          onClick={() => setExpanded(!expanded)}
+          style={{ paddingLeft: `${depth * 12 + 8}px` }}
+          className="flex items-center gap-1.5 py-1 text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-900/60 rounded cursor-pointer"
+        >
+          {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+          <Folder className="w-3.5 h-3.5 text-indigo-400/80" />
+          <span className="truncate">{item.name}</span>
+        </div>
+        {expanded && item.children && (
+          <div>
+            {item.children.map((child) => (
+              <TreeItem key={child.path} item={child} depth={depth + 1} onSelect={onSelect} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onClick={() => onSelect(item)}
+      style={{ paddingLeft: `${depth * 12 + 18}px` }}
+      className="flex items-center gap-1.5 py-1 text-xs text-slate-300 hover:text-white hover:bg-slate-900/80 rounded cursor-pointer"
+    >
+      <FileCode className="w-3.5 h-3.5 text-slate-500" />
+      <span className="truncate">{item.name}</span>
+    </div>
+  );
+};

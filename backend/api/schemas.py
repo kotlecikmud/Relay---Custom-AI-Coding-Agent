@@ -1,0 +1,80 @@
+from typing import List, Optional, Dict, Any
+from pydantic import BaseModel
+
+class ProjectCreateRequest(BaseModel):
+    name: str
+    path: Optional[str] = None
+    remote_url: Optional[str] = None
+    branch: Optional[str] = None
+    auth_token: Optional[str] = None
+    creation_type: Optional[str] = None # "empty", "import", "clone"
+    approval_mode: Optional[str] = "Supervised" # "Supervised" or "Autonomous"
+
+class WorkspaceDirUpdateRequest(BaseModel):
+    new_path: str
+    migrate_files: bool = False
+
+class ProviderAccountCreateRequest(BaseModel):
+    provider_name: str
+    label: str
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    default_model: Optional[str] = None
+    priority_order: Optional[int] = 0
+    enabled: bool = True
+
+class ProviderAccountUpdateRequest(BaseModel):
+    label: Optional[str] = None
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    default_model: Optional[str] = None
+    priority_order: Optional[int] = None
+    enabled: Optional[bool] = None
+
+class FallbackQueueReorderRequest(BaseModel):
+    account_ids: List[str]
+
+class GeminiDiscoverRequest(BaseModel):
+    api_key: Optional[str] = None
+    account_id: Optional[str] = None
+    base_url: Optional[str] = None
+
+class SessionCreateRequest(BaseModel):
+    project_id: str
+    title: Optional[str] = "New Session"
+    provider: Optional[str] = "mock"
+    model: Optional[str] = "mock-model"
+    approval_mode: Optional[str] = "Supervised"
+
+class SessionUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    approval_mode: Optional[str] = None
+
+class MessageSendRequest(BaseModel):
+    content: str
+
+class TaskApprovalRequest(BaseModel):
+    decision: str # "approved", "rejected", "cancelled"
+
+class FileSaveRequest(BaseModel):
+    filepath: str
+    content: str
+
+class GitCommitRequest(BaseModel):
+    message: str
+
+class GitBranchRequest(BaseModel):
+    branch: str
+    create_new: bool = False
+
+class GitPushRequest(BaseModel):
+    branch: Optional[str] = None
+
+class ProviderSettingUpdateRequest(BaseModel):
+    provider_name: str
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    default_model: Optional[str] = None
+    enabled: bool = True

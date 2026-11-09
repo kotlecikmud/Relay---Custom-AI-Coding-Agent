@@ -1,0 +1,137 @@
+import React, { useEffect } from 'react';
+import { useAppStore } from '../stores/useAppStore';
+import { api } from '../services/api';
+import { LeftSidebar } from '../components/LeftSidebar';
+import { CenterWorkspace } from '../components/CenterWorkspace';
+import { RightPanel } from '../components/RightPanel';
+
+export const WorkspaceLayout: React.FC = () => {
+  const {
+    activeProject,
+    activeSession,
+    setFileTree,
+    setGitStatus,
+    setGitDiff,
+    setMessages,
+    setActiveTask,
+    setPendingApproval,
+    addMessage,
+  } = useAppStore();
+
+  // Load project files & git status
+  useEffect(() => {
+    if (!activeProject) return;
+
+    api.getFiles(activeProject.id).then((res) => {
+      setFileTree(res.tree || []);
+    });
+
+    api.getGitStatus(activeProject.id).then((status) => {
+      setGitStatus(status);
+    });
+
+    api.getGitDiff(activeProject.id).then((res) => {
+      setGitDiff(res.diff || '');
+    });
+  }, [activeProject]);
+
+  // Load session history & establish SSE stream
+  useEffect(() => {
+    if (!activeSession) return;
+
+    api.getSession(activeSession.id).then((res) => {
+      setMessages(res.messages || []);
+      if (res.tasks && res.tasks.length > 0) {
+        setActiveTask(res.tasks[0]);
+      }
+    });
+
+    // Connect to Server-Sent Events stream
+    const eventSource = new EventSource(`/events/${activeSession.id}`);
+
+    eventSource.addEventListener('message', (e) => {
+      const data = JSON.parse(e.data);
+      addMessage({
+        id: Math.random().toString(),
+        session_id: activeSession.id,
+        role: data.role,
+        content: data.content,
+        tool_calls: data.tool_calls,
+        created_at: new Date().toISOString(),
+      });
+    });
+
+    // Status events can arrive before the POST /messages response has set activeTask,
+    // so always key off task_id and create a placeholder if the task isn't known yet.
+    const applyTaskUpdate = (data: any, patch: Record<string, any>) => {
+      const current = useAppStore.getState().activeTask;
+      if (current && (!data.task_id || current.id === data.task_id)) {
+        setActiveTask({ ...current, ...patch });
+      } else if (data.task_id) {
+        setActiveTask({
+          id: data.task_id,
+          session_id: activeSession.id,
+          prompt: '',
+          provider: '',
+          model: '',
+          iteration: 0,
+          max_iterations: 0,
+          ...patch,
+        } as any);
+      }
+    };
+
+    eventSource.addEventListener('task_error', (e) => {
+      const data = JSON.parse(e.data);
+      applyTaskUpdate(data, { status: 'Failed', error_message: data.error });
+    });
+
+    eventSource.addEventListener('task_status', (e) => {
+      const data = JSON.parse(e.data);
+      const patch: Record<string, any> = { status: data.status };
+      if (data.summary !== undefined) patch.result_summary = data.summary;
+      if (data.error) patch.error_message = data.error;
+      applyTaskUpdate(data, patch);
+    });
+
+    eventSource.addEventListener('approval_required', (e) => {
+      const data = JSON.parse(e.data);
+      setPendingApproval(data);
+    });
+
+    eventSource.addEventListener('tool_completed', () => {
+      // Refresh files and git status on tool completions
+      if (activeProject) {
+        api.getFiles(activeProject.id).then((res) => setFileTree(res.tree || []));
+        api.getGitStatus(activeProject.id).then((status) => setGitStatus(status));
+        api.getGitDiff(activeProject.id).then((res) => setGitDiff(res.diff || ''));
+      }
+    });
+
+    // Safety net: if an SSE event is ever missed, re-sync the task status from the server.
+    const poll = window.setInterval(() => {
+      const current = useAppStore.getState().activeTask;
+      if (!current || !['Running', 'Created', 'Planning', 'Switching provider'].includes(current.status)) return;
+      api.getSession(activeSession.id).then((res) => {
+        const fresh = (res.tasks || []).find((t: any) => t.id === current.id);
+        const now = useAppStore.getState().activeTask;
+        if (fresh && now && now.id === fresh.id && fresh.status !== now.status) {
+          setActiveTask({ ...now, ...fresh });
+        }
+      }).catch(() => {});
+    }, 3000);
+
+    return () => {
+      window.clearInterval(poll);
+      eventSource.close();
+    };
+  }, [activeSession?.id]);
+
+  return (
+    <div className="flex-1 flex overflow-hidden">
+      <LeftSidebar />
+      <CenterWorkspace />
+      <RightPanel />
+    </div>
+  );
+};

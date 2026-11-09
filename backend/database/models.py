@@ -1,0 +1,247 @@
+from datetime import datetime, timezone
+import uuid
+from typing import Any
+from sqlalchemy import (
+    Column,
+    String,
+    Integer,
+    Float,
+    Boolean,
+    Text,
+    DateTime,
+    ForeignKey,
+    JSON,
+    create_engine,
+)
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+from backend.config.settings import settings
+
+Base = declarative_base()
+
+def get_utc_now():
+    return datetime.now(timezone.utc)
+
+def generate_uuid():
+    return str(uuid.uuid4())
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    name = Column(String(255), nullable=False)
+    description = Column(Text, nullable=True)
+    # "local" or "remote"
+    project_type = Column(String(50), nullable=False, default="local")
+    # Path to repository or local workspace
+    path = Column(String(1024), nullable=False)
+    remote_url = Column(String(1024), nullable=True)
+    default_branch = Column(String(100), default="main")
+    detected_frameworks = Column(JSON, default=list)
+    detected_languages = Column(JSON, default=list)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+
+    sessions = relationship("Session", back_populates="project", cascade="all, delete-orphan")
+    memories = relationship("ProjectMemory", back_populates="project", cascade="all, delete-orphan")
+
+
+class Session(Base):
+    __tablename__ = "sessions"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False)
+    title = Column(String(255), default="New Session")
+    provider = Column(String(50), default="mock")
+    model = Column(String(100), default="mock-model")
+    # Supervised, Autonomous, Custom
+    approval_mode = Column(String(50), default="Supervised")
+    custom_approval_rules = Column(JSON, default=dict)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+
+    project = relationship("Project", back_populates="sessions")
+    messages = relationship("Message", back_populates="session", cascade="all, delete-orphan")
+    tasks = relationship("Task", back_populates="session", cascade="all, delete-orphan")
+    usage_records = relationship("UsageRecord", back_populates="session", cascade="all, delete-orphan")
+
+
+class Message(Base):
+    __tablename__ = "messages"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    session_id = Column(String, ForeignKey("sessions.id"), nullable=False)
+    # user, assistant, system, tool
+    role = Column(String(50), nullable=False)
+    content = Column(Text, nullable=False)
+    tool_call_id = Column(String(255), nullable=True)
+    tool_calls = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+
+    session = relationship("Session", back_populates="messages")
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    session_id = Column(String, ForeignKey("sessions.id"), nullable=False)
+    prompt = Column(Text, nullable=False)
+    # Created, Planning, Awaiting approval, Running, Paused, Switching provider, Validating, Completed, Failed, Cancelled
+    status = Column(String(50), default="Created")
+    provider = Column(String(50), default="mock")
+    model = Column(String(100), default="mock-model")
+    iteration = Column(Integer, default=0)
+    max_iterations = Column(Integer, default=25)
+    plan_summary = Column(Text, nullable=True)
+    result_summary = Column(Text, nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+
+    session = relationship("Session", back_populates="tasks")
+    steps = relationship("TaskStep", back_populates="task", cascade="all, delete-orphan")
+    tool_executions = relationship("ToolExecution", back_populates="task", cascade="all, delete-orphan")
+    checkpoints = relationship("Checkpoint", back_populates="task", cascade="all, delete-orphan")
+
+
+class TaskStep(Base):
+    __tablename__ = "task_steps"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    task_id = Column(String, ForeignKey("tasks.id"), nullable=False)
+    step_number = Column(Integer, nullable=False)
+    description = Column(Text, nullable=False)
+    # pending, in_progress, completed, failed, skipped
+    status = Column(String(50), default="pending")
+    result = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+
+    task = relationship("Task", back_populates="steps")
+
+
+class ToolExecution(Base):
+    __tablename__ = "tool_executions"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    task_id = Column(String, ForeignKey("tasks.id"), nullable=False)
+    tool_call_id = Column(String(255), nullable=True)
+    tool_name = Column(String(100), nullable=False)
+    parameters = Column(JSON, default=dict)
+    # pending_approval, approved, rejected, executing, completed, failed
+    status = Column(String(50), default="completed")
+    requires_approval = Column(Boolean, default=False)
+    approval_prompt = Column(Text, nullable=True)
+    output = Column(Text, nullable=True)
+    error = Column(Text, nullable=True)
+    execution_time_seconds = Column(Float, default=0.0)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+
+    task = relationship("Task", back_populates="tool_executions")
+
+
+class Checkpoint(Base):
+    __tablename__ = "checkpoints"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    task_id = Column(String, ForeignKey("tasks.id"), nullable=False)
+    step_number = Column(Integer, nullable=False)
+    state_snapshot = Column(JSON, nullable=False)
+    description = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+
+    task = relationship("Task", back_populates="checkpoints")
+
+
+class UsageRecord(Base):
+    __tablename__ = "usage_records"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    session_id = Column(String, ForeignKey("sessions.id"), nullable=False)
+    task_id = Column(String, ForeignKey("tasks.id"), nullable=True)
+    provider = Column(String(50), nullable=False)
+    model = Column(String(100), nullable=False)
+    is_simulated = Column(Boolean, default=False)
+    is_estimated = Column(Boolean, default=False)
+    prompt_tokens = Column(Integer, default=0)
+    completion_tokens = Column(Integer, default=0)
+    total_tokens = Column(Integer, default=0)
+    cost_usd = Column(Float, default=0.0)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+
+    session = relationship("Session", back_populates="usage_records")
+
+
+class ProjectMemory(Base):
+    __tablename__ = "project_memories"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False)
+    key = Column(String(100), nullable=False)
+    category = Column(String(50), default="general")
+    content = Column(Text, nullable=False)
+    metadata_info = Column(JSON, default=dict)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+
+    project = relationship("Project", back_populates="memories")
+
+
+class ProviderSetting(Base):
+    __tablename__ = "provider_settings"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    provider_name = Column(String(50), unique=True, nullable=False)
+    enabled = Column(Boolean, default=True)
+    encrypted_api_key = Column(String(1024), nullable=True)
+    base_url = Column(String(1024), nullable=True)
+    models = Column(JSON, default=list)
+    default_model = Column(String(100), nullable=True)
+    priority = Column(Integer, default=100)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+
+    key = Column(String(100), primary_key=True)
+    value = Column(Text, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+
+
+class ProviderAccount(Base):
+    __tablename__ = "provider_accounts"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    provider_name = Column(String(50), nullable=False) # e.g. openai, anthropic, gemini, mock
+    label = Column(String(100), nullable=False) # e.g. "OpenAI (Primary)", "OpenAI (Backup)"
+    encrypted_api_key = Column(String(1024), nullable=True)
+    base_url = Column(String(1024), nullable=True)
+    default_model = Column(String(100), nullable=True)
+    priority_order = Column(Integer, default=0)
+    enabled = Column(Boolean, default=True)
+    status = Column(String(50), default="available") # available, rate_limited, error
+    rate_limit_reason = Column(Text, nullable=True)
+    reset_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+
+
+# Engine & Session Setup
+engine = create_engine(
+    settings.database_url,
+    connect_args={"check_same_thread": False} if "sqlite" in settings.database_url else {},
+)
+
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+def init_db():
+    Base.metadata.create_all(bind=engine)
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()

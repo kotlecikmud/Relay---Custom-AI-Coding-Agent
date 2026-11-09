@@ -1,0 +1,132 @@
+import React from 'react';
+import Editor from '@monaco-editor/react';
+import { useAppStore } from '../stores/useAppStore';
+import { api } from '../services/api';
+import { X, Save, GitCompare, Code } from 'lucide-react';
+
+export const CenterWorkspace: React.FC = () => {
+  const {
+    activeProject,
+    openFiles,
+    activeFilePath,
+    gitDiff,
+    closeFile,
+    setActiveFilePath,
+    updateFileContent,
+  } = useAppStore();
+
+  const [viewMode, setViewMode] = React.useState<'editor' | 'diff'>('editor');
+  const activeFile = openFiles.find((f) => f.path === activeFilePath);
+
+  const handleSave = async () => {
+    if (!activeProject || !activeFile) return;
+    try {
+      await api.saveFile(activeProject.id, activeFile.path, activeFile.content);
+      // Update store isDirty
+      updateFileContent(activeFile.path, activeFile.content);
+    } catch (err) {
+      console.error('Failed to save file', err);
+    }
+  };
+
+  const getLanguage = (path: string) => {
+    if (path.endsWith('.py')) return 'python';
+    if (path.endsWith('.ts') || path.endsWith('.tsx')) return 'typescript';
+    if (path.endsWith('.js') || path.endsWith('.jsx')) return 'javascript';
+    if (path.endsWith('.json')) return 'json';
+    if (path.endsWith('.md')) return 'markdown';
+    if (path.endsWith('.html')) return 'html';
+    if (path.endsWith('.css')) return 'css';
+    return 'plaintext';
+  };
+
+  return (
+    <div className="flex-1 flex flex-col h-full bg-slate-900 border-r border-slate-800">
+      {/* File Tabs & Controls */}
+      <div className="flex items-center justify-between bg-slate-950 border-b border-slate-800 px-2 h-10">
+        <div className="flex items-center gap-1 overflow-x-auto h-full">
+          {openFiles.map((file) => (
+            <div
+              key={file.path}
+              onClick={() => {
+                setActiveFilePath(file.path);
+                setViewMode('editor');
+              }}
+              className={`flex items-center gap-2 px-3 py-1.5 text-xs rounded-t cursor-pointer border-t-2 transition-colors ${
+                activeFilePath === file.path && viewMode === 'editor'
+                  ? 'bg-slate-900 border-indigo-500 text-slate-100 font-medium'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>{file.path.split('/').pop()}</span>
+              {file.isDirty && <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeFile(file.path);
+                }}
+                className="hover:text-red-400 p-0.5 rounded"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {gitDiff && (
+            <button
+              onClick={() => setViewMode(viewMode === 'diff' ? 'editor' : 'diff')}
+              className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded transition-colors ${
+                viewMode === 'diff' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              <GitCompare className="w-3.5 h-3.5" />
+              <span>Diff</span>
+            </button>
+          )}
+
+          {activeFile && (
+            <button
+              onClick={handleSave}
+              disabled={!activeFile.isDirty}
+              className="flex items-center gap-1 text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 px-2.5 py-1 rounded transition-colors"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Save</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Workspace Content */}
+      <div className="flex-1 overflow-hidden relative">
+        {viewMode === 'diff' ? (
+          <div className="h-full w-full p-4 overflow-auto font-mono text-xs bg-slate-950 text-slate-300 whitespace-pre">
+            {gitDiff || 'No uncommitted changes detected in repository.'}
+          </div>
+        ) : activeFile ? (
+          <Editor
+            height="100%"
+            language={getLanguage(activeFile.path)}
+            theme="vs-dark"
+            value={activeFile.content}
+            onChange={(val) => updateFileContent(activeFile.path, val || '')}
+            options={{
+              minimap: { enabled: false },
+              fontSize: 13,
+              fontFamily: 'JetBrains Mono, Fira Code, monospace',
+              scrollBeyondLastLine: false,
+              automaticLayout: true,
+            }}
+          />
+        ) : (
+          <div className="flex flex-col items-center justify-center h-full text-slate-600 gap-2">
+            <Code className="w-10 h-10 stroke-[1.5]" />
+            <p className="text-sm">Select a file from the explorer to view and edit</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

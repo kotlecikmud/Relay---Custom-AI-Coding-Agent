@@ -1,0 +1,472 @@
+import React, { useState, useRef, useEffect } from 'react';
+import ReactMarkdown from 'react-markdown';
+import { useAppStore } from '../stores/useAppStore';
+import { api } from '../services/api';
+import {
+  Send,
+  Bot,
+  User,
+  CheckCircle2,
+  XCircle,
+  Pause,
+  Play,
+  Square,
+  Terminal,
+  Shield,
+  Sparkles,
+  ClipboardList,
+  MessageSquare,
+  FileText,
+  Clock,
+} from 'lucide-react';
+
+const summarizeArgs = (args: unknown): string => {
+  try {
+    const text = JSON.stringify(args ?? {});
+    return text.length > 120 ? text.slice(0, 117) + '...' : text;
+  } catch {
+    return '';
+  }
+};
+
+export const RightPanel: React.FC = () => {
+  const {
+    activeSession,
+    messages,
+    activeTask,
+    pendingApproval,
+    addMessage,
+    setActiveSession,
+    setActiveTask,
+    setPendingApproval,
+  } = useAppStore();
+
+  const [activeTab, setActiveTab] = useState<'chat' | 'notes'>('chat');
+  const [inputPrompt, setInputPrompt] = useState('');
+  const [sending, setSending] = useState(false);
+  const [availableProviders, setAvailableProviders] = useState<string[]>(['mock']);
+  const [checkpoints, setCheckpoints] = useState<any[]>([]);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  // Load available AI providers from Fallback Queue and auto-choose
+  useEffect(() => {
+    api
+      .getAvailableProviders()
+      .then((res) => {
+        if (res?.providers && Array.isArray(res.providers)) {
+          setAvailableProviders(res.providers);
+          // If activeSession has no provider, or activeSession provider is not available, autochoose
+          if (activeSession) {
+            const current = activeSession.provider;
+            if (!res.providers.includes(current) || current === 'mock') {
+              if (res.first_available && res.first_available !== current) {
+                handleProviderChange(res.first_available);
+              }
+            }
+          }
+        }
+      })
+      .catch(console.error);
+  }, [activeSession?.id]);
+
+  // Load checkpoints when task or tab changes
+  useEffect(() => {
+    if (activeTask?.id) {
+      api
+        .getTaskCheckpoints(activeTask.id)
+        .then((data) => setCheckpoints(data))
+        .catch(console.error);
+    }
+  }, [activeTask?.id, activeTab]);
+
+  const handleSendMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSession || !inputPrompt.trim() || sending) return;
+
+    const promptText = inputPrompt.trim();
+    setInputPrompt('');
+    setSending(true);
+
+    try {
+      const res = await api.sendMessage(activeSession.id, promptText);
+      const sent = res?.message;
+      addMessage(
+        sent && typeof sent === 'object' && sent.role
+          ? sent
+          : ({ id: `local-${Date.now()}`, role: 'user', content: promptText } as any)
+      );
+      if (res?.task) {
+        // The SSE stream may already have delivered a newer status for this task; don't overwrite it.
+        const existing = useAppStore.getState().activeTask;
+        if (!existing || existing.id !== res.task.id) {
+          setActiveTask(res.task);
+        } else {
+          setActiveTask({
+            ...res.task,
+            status: existing.status,
+            error_message: existing.error_message,
+            result_summary: existing.result_summary,
+          });
+        }
+      }
+    } catch (err) {
+      console.error('Failed to send message', err);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleApproval = async (decision: 'approved' | 'rejected' | 'cancelled') => {
+    if (!activeTask) return;
+    try {
+      await api.submitApproval(activeTask.id, decision);
+      setPendingApproval(null);
+    } catch (err) {
+      console.error('Failed to submit approval', err);
+    }
+  };
+
+  const handleProviderChange = async (provider: string) => {
+    if (!activeSession) return;
+    try {
+      const updated = await api.updateSession(activeSession.id, { provider });
+      setActiveSession(updated);
+    } catch (err) {
+      console.error('Failed to switch provider', err);
+    }
+  };
+
+  const handleApprovalModeChange = async (mode: 'Supervised' | 'Autonomous') => {
+    if (!activeSession) return;
+    try {
+      const updated = await api.updateSession(activeSession.id, { approval_mode: mode });
+      setActiveSession(updated);
+    } catch (err) {
+      console.error('Failed to change approval mode', err);
+    }
+  };
+
+  const latestCheckpoint = checkpoints.length > 0 ? checkpoints[0] : null;
+  const progressNotes = latestCheckpoint?.state_snapshot?.progress_notes;
+
+  return (
+    <div className="w-96 bg-slate-950 flex flex-col h-full text-slate-100 border-l border-slate-800">
+      {/* Session Controls Header */}
+      <div className="p-3 border-b border-slate-800 bg-slate-900/60 space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+            <Bot className="w-4 h-4 text-indigo-400" />
+            <span>Autonomous Agent</span>
+          </div>
+
+          {activeSession?.provider === 'mock' && (
+            <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full flex items-center gap-1">
+              <Sparkles className="w-2.5 h-2.5" /> Simulation Mode
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <label className="text-[10px] uppercase font-semibold text-slate-500 block mb-0.5">AI Provider</label>
+            <select
+              value={activeSession?.provider || availableProviders[0] || 'mock'}
+              onChange={(e) => handleProviderChange(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-slate-200 text-xs focus:outline-none capitalize"
+            >
+              {availableProviders.map((p) => {
+                const labelMap: Record<string, string> = {
+                  mock: 'Mock Engine',
+                  anthropic: 'Anthropic Claude',
+                  gemini: 'Google Gemini',
+                  openai: 'OpenAI ChatGPT',
+                  local_qwen: 'Local Qwen (Ollama)',
+                  vllm: 'vLLM',
+                  lmstudio: 'LM Studio',
+                };
+                return (
+                  <option key={p} value={p}>
+                    {labelMap[p] || p}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[10px] uppercase font-semibold text-slate-500 block mb-0.5">Execution Safety</label>
+            <select
+              value={activeSession?.approval_mode || 'Supervised'}
+              onChange={(e) => handleApprovalModeChange(e.target.value as any)}
+              className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-slate-200 text-xs focus:outline-none"
+            >
+              <option value="Supervised">Supervised (Approve)</option>
+              <option value="Autonomous">Autonomous</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Task Status Bar if Active */}
+        {activeTask && (
+          <div className="flex items-center justify-between pt-1 text-xs">
+            <span className="text-[11px] text-slate-400 flex items-center gap-1">
+              Task Status:
+              <span
+                className={`font-semibold cursor-help transition-colors ${
+                  activeTask.status === 'Failed'
+                    ? 'text-red-400 underline decoration-dotted underline-offset-2'
+                    : 'text-indigo-400'
+                }`}
+                title={
+                  activeTask.status === 'Failed'
+                    ? activeTask.error_message || 'Task failed due to API or tool execution error'
+                    : undefined
+                }
+              >
+                {activeTask.status}
+              </span>
+            </span>
+            <div className="flex items-center gap-1">
+              {activeTask.status === 'Running' && (
+                <button
+                  onClick={() => api.pauseTask(activeTask.id)}
+                  className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-white"
+                  title="Pause Task"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {activeTask.status === 'Paused' && (
+                <button
+                  onClick={() => api.resumeTask(activeTask.id)}
+                  className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-white"
+                  title="Resume Task"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {['Running', 'Paused', 'Awaiting approval'].includes(activeTask.status) && (
+                <button
+                  onClick={() => api.cancelTask(activeTask.id)}
+                  className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-red-400"
+                  title="Cancel Task"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Right Panel Tabs: Chat vs Progress / Notes */}
+        <div className="flex border-t border-slate-800 pt-2 text-xs">
+          <button
+            onClick={() => setActiveTab('chat')}
+            className={`flex-1 py-1 text-center font-medium rounded-lg flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'chat' ? 'bg-indigo-600/30 text-indigo-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" /> Chat
+          </button>
+          <button
+            onClick={() => setActiveTab('notes')}
+            className={`flex-1 py-1 text-center font-medium rounded-lg flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'notes' ? 'bg-indigo-600/30 text-indigo-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5" /> Progress & Notes
+          </button>
+        </div>
+      </div>
+
+      {/* Tab 1: Chat View */}
+      {activeTab === 'chat' && (
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="flex-1 overflow-y-auto p-3 space-y-3">
+            {messages.filter(Boolean).map((msg: any, i: number) => {
+              const toolCalls: any[] = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+              const hasText = typeof msg.content === 'string' && msg.content.trim().length > 0;
+              if (!hasText && toolCalls.length === 0) return null;
+              return (
+                <div
+                  key={msg.id || i}
+                  className={`p-3 rounded-lg text-xs leading-relaxed ${
+                    msg.role === 'user'
+                      ? 'bg-indigo-600/20 border border-indigo-500/30 text-slate-100 ml-4'
+                      : msg.role === 'tool'
+                      ? 'bg-slate-900 border border-slate-800 font-mono text-[11px] text-slate-400'
+                      : 'bg-slate-900/80 border border-slate-800/80 text-slate-200 mr-2'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 mb-1.5 text-[10px] uppercase font-semibold text-slate-500">
+                    {msg.role === 'user' ? (
+                      <>
+                        <User className="w-3 h-3 text-indigo-400" /> You
+                      </>
+                    ) : msg.role === 'tool' ? (
+                      <>
+                        <Terminal className="w-3 h-3 text-emerald-400" /> Tool Output
+                      </>
+                    ) : (
+                      <>
+                        <Bot className="w-3 h-3 text-indigo-400" /> Agent
+                      </>
+                    )}
+                  </div>
+                  {hasText && (
+                    <div className="prose prose-invert prose-xs max-w-none break-words">
+                      <ReactMarkdown>{msg.content}</ReactMarkdown>
+                    </div>
+                  )}
+                  {toolCalls.map((tc: any, j: number) => (
+                    <div
+                      key={tc.id || j}
+                      className="mt-1.5 flex items-start gap-1.5 rounded bg-slate-950/60 px-2 py-1 font-mono text-[11px] text-emerald-300/90"
+                    >
+                      <Terminal className="mt-0.5 h-3 w-3 shrink-0" />
+                      <span className="break-all">
+                        {tc.name}({summarizeArgs(tc.arguments)})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+
+            {/* Approval Modal Box if Pending */}
+            {pendingApproval && (
+              <div className="p-3 bg-amber-950/40 border border-amber-600/50 rounded-lg text-xs space-y-2">
+                <div className="flex items-center gap-1.5 text-amber-300 font-semibold">
+                  <Shield className="w-4 h-4" /> Action Approval Requested
+                </div>
+                <p className="text-slate-300">
+                  The agent requests permission to execute <span className="font-mono text-amber-200">{pendingApproval.tool_name}</span>.
+                </p>
+                <pre className="bg-slate-950 p-2 rounded text-[11px] font-mono overflow-x-auto text-slate-300">
+                  {JSON.stringify(pendingApproval.parameters, null, 2)}
+                </pre>
+                <div className="flex gap-2 pt-1">
+                  <button
+                    onClick={() => handleApproval('approved')}
+                    className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-medium py-1.5 rounded flex items-center justify-center gap-1 text-xs"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Approve
+                  </button>
+                  <button
+                    onClick={() => handleApproval('rejected')}
+                    className="flex-1 bg-red-600 hover:bg-red-500 text-white font-medium py-1.5 rounded flex items-center justify-center gap-1 text-xs"
+                  >
+                    <XCircle className="w-3.5 h-3.5" /> Reject
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
+          </div>
+
+          {/* Input Form */}
+          <form onSubmit={handleSendMessage} className="p-3 border-t border-slate-800 bg-slate-900/40">
+            <div className="relative">
+              <textarea
+                rows={3}
+                value={inputPrompt}
+                onChange={(e) => setInputPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSendMessage(e);
+                  }
+                }}
+                placeholder="Assign development task, ask to refactor, run tests, or modify code..."
+                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 pr-10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 resize-none"
+              />
+              <button
+                type="submit"
+                disabled={!inputPrompt.trim() || sending}
+                className="absolute right-2.5 bottom-3.5 text-indigo-400 hover:text-indigo-300 disabled:opacity-40 p-1"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Tab 2: Progress & Notes View */}
+      {activeTab === 'notes' && (
+        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+          {progressNotes ? (
+            <div className="space-y-4">
+              <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl space-y-1">
+                <span className="text-[10px] uppercase font-semibold text-indigo-400 tracking-wider">
+                  Primary Objective
+                </span>
+                <p className="text-slate-200 font-medium">{progressNotes.main_goal}</p>
+              </div>
+
+              <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl space-y-1">
+                <span className="text-[10px] uppercase font-semibold text-emerald-400 tracking-wider">
+                  Current Subtask
+                </span>
+                <p className="text-slate-300">{progressNotes.current_subtask}</p>
+              </div>
+
+              {progressNotes.files_touched && progressNotes.files_touched.length > 0 && (
+                <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl space-y-2">
+                  <span className="text-[10px] uppercase font-semibold text-slate-400 tracking-wider">
+                    Files Modified During Task ({progressNotes.files_touched.length})
+                  </span>
+                  <div className="space-y-1">
+                    {progressNotes.files_touched.map((f: string) => (
+                      <div key={f} className="flex items-center gap-1.5 font-mono text-[11px] text-amber-300">
+                        <FileText className="w-3 h-3 text-slate-500 shrink-0" />
+                        <span className="truncate">{f}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Chronological Checkpoint History */}
+              <div className="space-y-2">
+                <span className="text-[10px] uppercase font-semibold text-slate-500 tracking-wider">
+                  Checkpoint History ({checkpoints.length})
+                </span>
+                <div className="space-y-2">
+                  {checkpoints.map((chk: any) => (
+                    <div
+                      key={chk.id}
+                      className="p-3 bg-slate-900/40 border border-slate-800 rounded-xl space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-indigo-300">Step {chk.step_number}</span>
+                        <span className="text-slate-500 flex items-center gap-1 font-mono text-[10px]">
+                          <Clock className="w-3 h-3" />
+                          {chk.created_at ? new Date(chk.created_at).toLocaleTimeString() : ''}
+                        </span>
+                      </div>
+                      <p className="text-slate-300 text-[11px]">{chk.description}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="text-center py-12 text-slate-500">
+              <ClipboardList className="w-8 h-8 mx-auto text-slate-600 mb-2" />
+              <p>No task notes or checkpoints yet.</p>
+              <p className="text-[11px] text-slate-600 mt-1">
+                The agent continuously compiles progress notes and checkpoints as tasks run.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

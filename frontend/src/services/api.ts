@@ -1,0 +1,255 @@
+const API_BASE = '/api';
+
+// Parse a JSON response, throwing a readable error for HTTP failures (4xx/5xx).
+async function parseOrThrow(res: Response) {
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      detail = typeof body?.detail === 'string' ? body.detail : JSON.stringify(body?.detail ?? body);
+    } catch {
+      /* response had no JSON body */
+    }
+    throw new Error(`${res.status} ${detail}`);
+  }
+  return res.json();
+}
+
+export const api = {
+  // Projects
+  async getProjects() {
+    const res = await fetch(`${API_BASE}/projects`);
+    return res.json();
+  },
+  async getProject(id: string) {
+    const res = await fetch(`${API_BASE}/projects/${id}`);
+    return res.json();
+  },
+  async createProject(data: any) {
+    const res = await fetch(`${API_BASE}/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return res.json();
+  },
+  async deleteProject(id: string, deleteFiles: boolean = false) {
+    const res = await fetch(`${API_BASE}/projects/${id}?delete_files=${deleteFiles}`, {
+      method: 'DELETE',
+    });
+    return parseOrThrow(res);
+  },
+
+  // Sessions
+  async getSessions(projectId: string) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/sessions`);
+    return res.json();
+  },
+  async createSession(data: any) {
+    const res = await fetch(`${API_BASE}/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return res.json();
+  },
+  async getSession(id: string) {
+    const res = await fetch(`${API_BASE}/sessions/${id}`);
+    return res.json();
+  },
+  async updateSession(id: string, data: any) {
+    const res = await fetch(`${API_BASE}/sessions/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return res.json();
+  },
+
+  // Messages & Tasks
+  async sendMessage(sessionId: string, content: string) {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+    });
+    return res.json();
+  },
+  async submitApproval(taskId: string, decision: 'approved' | 'rejected' | 'cancelled') {
+    const res = await fetch(`${API_BASE}/tasks/${taskId}/approval`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision }),
+    });
+    return res.json();
+  },
+  async pauseTask(taskId: string) {
+    return fetch(`${API_BASE}/tasks/${taskId}/pause`, { method: 'POST' });
+  },
+  async resumeTask(taskId: string) {
+    return fetch(`${API_BASE}/tasks/${taskId}/resume`, { method: 'POST' });
+  },
+  async cancelTask(taskId: string) {
+    return fetch(`${API_BASE}/tasks/${taskId}/cancel`, { method: 'POST' });
+  },
+
+  // Files
+  async getFiles(projectId: string, subpath: string = '.') {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/files?subpath=${encodeURIComponent(subpath)}`);
+    return res.json();
+  },
+  async getFile(projectId: string, filepath: string) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/file?filepath=${encodeURIComponent(filepath)}`);
+    return res.json();
+  },
+  async saveFile(projectId: string, filepath: string, content: string) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filepath, content }),
+    });
+    return res.json();
+  },
+
+  // Git
+  async getGitStatus(projectId: string) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/git/status`);
+    return res.json();
+  },
+  async getGitDiff(projectId: string, cached: boolean = false) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/git/diff?cached=${cached}`);
+    return res.json();
+  },
+  async getGitLog(projectId: string) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/git/log`);
+    return res.json();
+  },
+  async gitCommit(projectId: string, message: string) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/git/commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message }),
+    });
+    return res.json();
+  },
+  async gitBranch(projectId: string, branch: string, createNew: boolean = false) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/git/branch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ branch, create_new: createNew }),
+    });
+    return res.json();
+  },
+  async gitPush(projectId: string, branch?: string) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/git/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ branch }),
+    });
+    return res.json();
+  },
+
+  // Settings
+  async getProviderSettings() {
+    const res = await fetch(`${API_BASE}/settings/providers`);
+    return parseOrThrow(res);
+  },
+  async updateProviderSetting(data: any) {
+    const res = await fetch(`${API_BASE}/settings/providers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
+
+  // Workspaces Directory & Migration
+  async getWorkspacesDir() {
+    const res = await fetch(`${API_BASE}/settings/workspaces-dir`);
+    return parseOrThrow(res);
+  },
+  async updateWorkspacesDir(new_path: string, migrate_files: boolean = false) {
+    const res = await fetch(`${API_BASE}/settings/workspaces-dir`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ new_path, migrate_files }),
+    });
+    return parseOrThrow(res);
+  },
+  async getMigrationStatus() {
+    const res = await fetch(`${API_BASE}/settings/workspaces-dir/migration`);
+    return parseOrThrow(res);
+  },
+  async cancelMigration() {
+    const res = await fetch(`${API_BASE}/settings/workspaces-dir/cancel-migration`, {
+      method: 'POST',
+    });
+    return parseOrThrow(res);
+  },
+
+  // Available Providers
+  async getAvailableProviders() {
+    const res = await fetch(`${API_BASE}/providers/available`);
+    return parseOrThrow(res);
+  },
+
+  // Fallback Queue
+  async getFallbackQueue() {
+    const res = await fetch(`${API_BASE}/settings/fallback-queue`);
+    return parseOrThrow(res);
+  },
+  async createFallbackAccount(data: any) {
+    const res = await fetch(`${API_BASE}/settings/fallback-queue/accounts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
+  async updateFallbackAccount(id: string, data: any) {
+    const res = await fetch(`${API_BASE}/settings/fallback-queue/accounts/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
+  async getGeminiKnownModels() {
+    const res = await fetch(`${API_BASE}/providers/gemini/models`);
+    return parseOrThrow(res);
+  },
+  async discoverGeminiModels(data: { api_key?: string; account_id?: string }) {
+    const res = await fetch(`${API_BASE}/providers/gemini/discover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
+  async testFallbackAccount(id: string) {
+    const res = await fetch(`${API_BASE}/settings/fallback-queue/accounts/${id}/test`, {
+      method: 'POST',
+    });
+    return parseOrThrow(res);
+  },
+  async deleteFallbackAccount(id: string) {
+    const res = await fetch(`${API_BASE}/settings/fallback-queue/accounts/${id}`, {
+      method: 'DELETE',
+    });
+    return parseOrThrow(res);
+  },
+  async reorderFallbackQueue(account_ids: string[]) {
+    const res = await fetch(`${API_BASE}/settings/fallback-queue/reorder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account_ids }),
+    });
+    return parseOrThrow(res);
+  },
+
+  // Checkpoints
+  async getTaskCheckpoints(taskId: string) {
+    const res = await fetch(`${API_BASE}/tasks/${taskId}/checkpoints`);
+    return parseOrThrow(res);
+  },
+};

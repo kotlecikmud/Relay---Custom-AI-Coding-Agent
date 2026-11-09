@@ -1,0 +1,596 @@
+import os
+from pathlib import Path
+from typing import List, Dict, Any, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session as DBSession
+
+from backend.database.models import (
+    get_db,
+    Project,
+    Session,
+    Message,
+    Task,
+    UsageRecord,
+    ProviderSetting,
+)
+from backend.api.schemas import (
+    ProjectCreateRequest,
+    SessionCreateRequest,
+    SessionUpdateRequest,
+    MessageSendRequest,
+    TaskApprovalRequest,
+    FileSaveRequest,
+    GitCommitRequest,
+    GitBranchRequest,
+    GitPushRequest,
+    ProviderSettingUpdateRequest,
+    WorkspaceDirUpdateRequest,
+    ProviderAccountCreateRequest,
+    ProviderAccountUpdateRequest,
+    FallbackQueueReorderRequest,
+    GeminiDiscoverRequest,
+)
+from backend.context.project_detector import ProjectDetector
+from backend.vcs.manager import GitManager
+from backend.security.manager import security_manager
+from backend.tools.filesystem import FilesystemTools
+from backend.tools.terminal import TerminalRunner
+from backend.agent.manager import agent_manager
+from backend.config.settings import settings
+from backend.config.workspace_manager import workspace_manager
+from backend.providers.fallback_queue import fallback_queue_manager
+from backend.providers.gemini_models import (
+    KNOWN_GEMINI_MODELS,
+    VERIFIED_ON as GEMINI_MODELS_VERIFIED_ON,
+    discover_text_models,
+    annotate as annotate_gemini_models,
+)
+from backend.database.models import SessionLocal, ProviderAccount
+import shutil
+import uuid
+import asyncio
+
+router = APIRouter(prefix="/api")
+
+# --- Projects ---
+@router.get("/projects")
+def list_projects(db: DBSession = Depends(get_db)):
+    projects = db.query(Project).order_by(Project.created_at.desc()).all()
+    return projects
+
+@router.post("/projects")
+def create_project(req: ProjectCreateRequest, db: DBSession = Depends(get_db)):
+    workspaces_base = workspace_manager.get_workspaces_dir(db)
+    creation_type = req.creation_type or ("clone" if req.remote_url else "import" if req.path else "empty")
+
+    if creation_type == "clone" or req.remote_url:
+        if not req.remote_url:
+            raise HTTPException(status_code=400, detail="Repository URL is required for cloning.")
+        proj_id = str(uuid.uuid4())
+        dest_dir = workspaces_base / proj_id
+        clone_info = GitManager.clone(req.remote_url, dest_dir, branch=req.branch, token=req.auth_token)
+        inspection = ProjectDetector.inspect_directory(dest_dir)
+        proj = Project(
+            id=proj_id,
+            name=req.name or Path(req.remote_url).stem,
+            project_type="remote",
+            path=str(dest_dir),
+            remote_url=req.remote_url,
+            default_branch=clone_info.get("branch", "main"),
+            detected_frameworks=inspection.get("frameworks", []),
+            detected_languages=inspection.get("languages", []),
+        )
+    elif creation_type == "empty":
+        proj_id = str(uuid.uuid4())
+        clean_name = "".join(c for c in (req.name or "new-project") if c.isalnum() or c in ("-", "_")).strip()
+        if not clean_name:
+            clean_name = "project"
+        dest_dir = workspaces_base / f"{clean_name}_{proj_id[:8]}"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        # Create a default README.md in new empty project
+        readme_file = dest_dir / "README.md"
+        if not readme_file.exists():
+            readme_file.write_text(f"# {req.name or 'New Project'}\n\nCreated with AI Coding Workstation.\n", encoding="utf-8")
+
+        inspection = ProjectDetector.inspect_directory(dest_dir)
+        proj = Project(
+            id=proj_id,
+            name=req.name or "New Project",
+            project_type="local",
+            path=str(dest_dir),
+            default_branch=inspection.get("branch", "main"),
+            detected_frameworks=inspection.get("frameworks", []),
+            detected_languages=inspection.get("languages", []),
+        )
+    else: # import existing directory
+        if not req.path:
+            raise HTTPException(status_code=400, detail="Path is required for local project.")
+        local_path = Path(req.path).resolve()
+        # Security: check DPC isolation
+        if "DPC" in local_path.parts or local_path == (settings.base_dir / "DPC").resolve():
+            raise HTTPException(status_code=403, detail="DPC directory cannot be opened as a project.")
+        if not local_path.exists() or not local_path.is_dir():
+            raise HTTPException(status_code=400, detail=f"Directory not found: {req.path}")
+        
+        inspection = ProjectDetector.inspect_directory(local_path)
+        proj = Project(
+            name=req.name or local_path.name,
+            project_type="local",
+            path=str(local_path),
+            default_branch=inspection.get("branch", "main"),
+            detected_frameworks=inspection.get("frameworks", []),
+            detected_languages=inspection.get("languages", []),
+        )
+
+    db.add(proj)
+    db.commit()
+    db.refresh(proj)
+    return proj
+
+@router.delete("/projects/{project_id}")
+def delete_project(project_id: str, delete_files: bool = Query(False), db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    target_path = Path(proj.path).resolve()
+    # Remove from database (cascades to sessions, messages, tasks, memories)
+    db.delete(proj)
+    db.commit()
+
+    files_deleted = False
+    if delete_files:
+        if target_path.exists() and target_path.is_dir():
+            # Safety check: do not allow deleting root or base directory
+            if target_path != settings.base_dir.resolve() and target_path != Path("/").resolve():
+                shutil.rmtree(target_path, ignore_errors=True)
+                files_deleted = True
+
+    return {"status": "ok", "deleted_id": project_id, "files_deleted": files_deleted}
+
+@router.get("/projects/{project_id}")
+def get_project(project_id: str, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    inspection = ProjectDetector.inspect_directory(Path(proj.path))
+    return {
+        "project": proj,
+        "inspection": inspection,
+    }
+
+# --- Sessions ---
+@router.get("/projects/{project_id}/sessions")
+def list_sessions(project_id: str, db: DBSession = Depends(get_db)):
+    sessions = db.query(Session).filter(Session.project_id == project_id).order_by(Session.created_at.desc()).all()
+    return sessions
+
+@router.post("/sessions")
+def create_session(req: SessionCreateRequest, db: DBSession = Depends(get_db)):
+    session = Session(
+        project_id=req.project_id,
+        title=req.title,
+        provider=req.provider or "mock",
+        model=req.model or "mock-model",
+        approval_mode=req.approval_mode or "Supervised",
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return session
+
+@router.get("/sessions/{session_id}")
+def get_session(session_id: str, db: DBSession = Depends(get_db)):
+    session = db.query(Session).filter(Session.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    messages = db.query(Message).filter(Message.session_id == session_id).order_by(Message.created_at.asc()).all()
+    tasks = db.query(Task).filter(Task.session_id == session_id).order_by(Task.created_at.desc()).all()
+    usage = db.query(UsageRecord).filter(UsageRecord.session_id == session_id).all()
+
+    return {
+        "session": session,
+        "messages": messages,
+        "tasks": tasks,
+        "usage": usage,
+    }
+
+@router.patch("/sessions/{session_id}")
+def update_session(session_id: str, req: SessionUpdateRequest, db: DBSession = Depends(get_db)):
+    session = db.query(Session).filter(Session.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if req.title is not None:
+        session.title = req.title
+    if req.provider is not None:
+        session.provider = req.provider
+    if req.model is not None:
+        session.model = req.model
+    if req.approval_mode is not None:
+        session.approval_mode = req.approval_mode
+    db.commit()
+    db.refresh(session)
+    return session
+
+# --- Checkpoints & Task Notes ---
+@router.get("/tasks/{task_id}/checkpoints")
+def get_task_checkpoints(task_id: str, db: DBSession = Depends(get_db)):
+    from backend.database.models import Checkpoint
+    checkpoints = db.query(Checkpoint).filter(Checkpoint.task_id == task_id).order_by(Checkpoint.step_number.desc()).all()
+    return checkpoints
+
+# --- Messages & Tasks ---
+@router.post("/sessions/{session_id}/messages")
+async def post_message(session_id: str, req: MessageSendRequest, db: DBSession = Depends(get_db)):
+    session = db.query(Session).filter(Session.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    user_msg = Message(session_id=session.id, role="user", content=req.content)
+    db.add(user_msg)
+    db.commit()
+
+    # Create task & start agent loop
+    task = Task(session_id=session.id, prompt=req.content, status="Created")
+    db.add(task)
+    db.commit()
+    db.refresh(task)
+
+    agent_manager.start_task(task.id)
+
+    return {"message": user_msg, "task": task}
+
+@router.post("/tasks/{task_id}/approval")
+def handle_approval(task_id: str, req: TaskApprovalRequest):
+    loop = agent_manager.get_loop(task_id)
+    if not loop:
+        raise HTTPException(status_code=404, detail="Active agent loop for task not found")
+    loop.submit_approval(req.decision)
+    return {"status": "ok", "decision": req.decision}
+
+@router.post("/tasks/{task_id}/pause")
+def pause_task(task_id: str):
+    loop = agent_manager.get_loop(task_id)
+    if loop:
+        loop.pause()
+    return {"status": "paused"}
+
+@router.post("/tasks/{task_id}/resume")
+def resume_task(task_id: str):
+    loop = agent_manager.get_loop(task_id)
+    if loop:
+        loop.resume()
+    return {"status": "resumed"}
+
+@router.post("/tasks/{task_id}/cancel")
+def cancel_task(task_id: str):
+    loop = agent_manager.get_loop(task_id)
+    if loop:
+        loop.cancel()
+    return {"status": "cancelled"}
+
+# --- Filesystem & Editor ---
+@router.get("/projects/{project_id}/files")
+def list_project_files(project_id: str, subpath: str = ".", db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    fs = FilesystemTools(Path(proj.path))
+    return fs.list_dir(subpath=subpath)
+
+@router.get("/projects/{project_id}/file")
+def read_project_file(project_id: str, filepath: str, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    fs = FilesystemTools(Path(proj.path))
+    return fs.read_file(filepath=filepath)
+
+@router.post("/projects/{project_id}/file")
+def save_project_file(project_id: str, req: FileSaveRequest, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    fs = FilesystemTools(Path(proj.path))
+    return fs.write_file(filepath=req.filepath, content=req.content)
+
+# --- Git Operations ---
+@router.get("/projects/{project_id}/git/status")
+def get_git_status(project_id: str, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return GitManager.get_status(Path(proj.path))
+
+@router.get("/projects/{project_id}/git/diff")
+def get_git_diff(project_id: str, cached: bool = False, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"diff": GitManager.get_diff(Path(proj.path), cached=cached)}
+
+@router.get("/projects/{project_id}/git/log")
+def get_git_log(project_id: str, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return GitManager.get_log(Path(proj.path))
+
+@router.post("/projects/{project_id}/git/commit")
+def commit_git(project_id: str, req: GitCommitRequest, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return GitManager.commit(Path(proj.path), message=req.message)
+
+@router.post("/projects/{project_id}/git/branch")
+def switch_branch(project_id: str, req: GitBranchRequest, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return GitManager.checkout_branch(Path(proj.path), req.branch, create_new=req.create_new)
+
+@router.post("/projects/{project_id}/git/push")
+def push_git(project_id: str, req: GitPushRequest, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return GitManager.push(Path(proj.path), branch=req.branch)
+
+# --- Terminal Command Execution ---
+@router.post("/projects/{project_id}/terminal")
+async def run_terminal(project_id: str, command: str = Query(...), db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    runner = TerminalRunner(Path(proj.path))
+    return await runner.run_command(command)
+
+# --- Workspaces Directory Settings & Migration ---
+@router.get("/settings/workspaces-dir")
+def get_workspaces_dir_setting(db: DBSession = Depends(get_db)):
+    current_dir = workspace_manager.get_workspaces_dir(db)
+    migration_status = workspace_manager.get_migration_status()
+    return {
+        "current_path": str(current_dir),
+        "migration": migration_status,
+    }
+
+@router.post("/settings/workspaces-dir")
+async def update_workspaces_dir(req: WorkspaceDirUpdateRequest, db: DBSession = Depends(get_db)):
+    old_dir = workspace_manager.get_workspaces_dir(db)
+    new_dir = Path(req.new_path).resolve()
+
+    if "DPC" in new_dir.parts:
+        raise HTTPException(status_code=403, detail="Workspaces directory cannot be located inside DPC.")
+
+    # Update setting in DB
+    workspace_manager.set_workspaces_dir(db, new_dir)
+
+    if req.migrate_files and old_dir != new_dir:
+        # Start background migration task
+        asyncio.create_task(workspace_manager.migrate_workspaces(SessionLocal, old_dir, new_dir))
+
+    return {
+        "status": "ok",
+        "new_path": str(new_dir),
+        "migrating": req.migrate_files and old_dir != new_dir,
+    }
+
+@router.get("/settings/workspaces-dir/migration")
+def get_migration_status():
+    return workspace_manager.get_migration_status()
+
+@router.post("/settings/workspaces-dir/cancel-migration")
+def cancel_migration():
+    workspace_manager.cancel_migration()
+    return {"status": "cancel_requested"}
+
+# --- Global Fallback Queue & Provider Accounts ---
+@router.get("/settings/fallback-queue")
+def get_fallback_queue(db: DBSession = Depends(get_db)):
+    accounts = fallback_queue_manager.get_accounts(db)
+    result = []
+    for acc in accounts:
+        result.append({
+            "id": acc.id,
+            "provider_name": acc.provider_name,
+            "label": acc.label,
+            "has_key": bool(acc.encrypted_api_key),
+            "base_url": acc.base_url,
+            "default_model": acc.default_model,
+            "priority_order": acc.priority_order,
+            "enabled": acc.enabled,
+            "status": acc.status,
+            "rate_limit_reason": acc.rate_limit_reason,
+            "reset_at": acc.reset_at.isoformat() if acc.reset_at else None,
+        })
+    return result
+
+def _verification_payload(result: dict) -> dict:
+    return {
+        "verified": bool(result.get("ok")),
+        "verified_model": result.get("model"),
+        "verification_reply": result.get("reply"),
+        "verification_error": result.get("error"),
+        "verification_note": result.get("note"),
+    }
+
+@router.post("/settings/fallback-queue/accounts")
+async def create_fallback_account(req: ProviderAccountCreateRequest, db: DBSession = Depends(get_db)):
+    encrypted_key = security_manager.encrypt_secret(req.api_key.strip()) if req.api_key else None
+    count = db.query(ProviderAccount).count()
+
+    # Default model fallback if not provided. Gemini is left empty on purpose: verification
+    # then finds a model that really works for this key and stores it.
+    default_model = (req.default_model or "").strip() or None
+    if not default_model:
+        provider_lower = req.provider_name.lower()
+        if provider_lower == "openai":
+            default_model = "gpt-4o"
+        elif provider_lower == "anthropic":
+            default_model = "claude-3-5-sonnet-20241022"
+        elif provider_lower in ("ollama", "local_qwen"):
+            default_model = "qwen2.5-coder:latest"
+        elif provider_lower == "vllm":
+            default_model = "Qwen/Qwen2.5-Coder-7B-Instruct"
+        elif provider_lower == "lmstudio":
+            default_model = "qwen2.5-coder-7b-instruct"
+        elif provider_lower == "mock":
+            default_model = "mock-model"
+
+    acc = ProviderAccount(
+        provider_name=req.provider_name,
+        label=req.label,
+        encrypted_api_key=encrypted_key,
+        base_url=req.base_url or None,
+        default_model=default_model,
+        priority_order=req.priority_order if req.priority_order is not None else count,
+        enabled=req.enabled,
+        status="available",
+    )
+    db.add(acc)
+    db.commit()
+    db.refresh(acc)
+
+    response = {"status": "ok", "account_id": acc.id, "verified": None}
+    if req.enabled:
+        result = await fallback_queue_manager.verify_and_apply(db, acc)
+        response.update(_verification_payload(result))
+    return response
+
+@router.patch("/settings/fallback-queue/accounts/{account_id}")
+async def update_fallback_account(account_id: str, req: ProviderAccountUpdateRequest, db: DBSession = Depends(get_db)):
+    acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+
+    if req.label is not None:
+        acc.label = req.label
+    if req.api_key is not None and req.api_key.strip():
+        acc.encrypted_api_key = security_manager.encrypt_secret(req.api_key.strip())
+    if req.base_url is not None:
+        acc.base_url = req.base_url or None
+    if req.default_model is not None:
+        acc.default_model = req.default_model.strip() or None
+    if req.priority_order is not None:
+        acc.priority_order = req.priority_order
+    if req.enabled is not None:
+        acc.enabled = req.enabled
+    db.commit()
+
+    response = {"status": "ok", "account_id": acc.id, "verified": None}
+    # Every saved edit (and every manual re-enable) must prove the connection works again.
+    if req.enabled is not False:
+        result = await fallback_queue_manager.verify_and_apply(db, acc)
+        response.update(_verification_payload(result))
+    return response
+
+@router.post("/settings/fallback-queue/accounts/{account_id}/test")
+async def test_fallback_account(account_id: str, db: DBSession = Depends(get_db)):
+    acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+    result = await fallback_queue_manager.verify_and_apply(db, acc)
+    return {"status": "ok", "account_id": acc.id, **_verification_payload(result)}
+
+@router.delete("/settings/fallback-queue/accounts/{account_id}")
+def delete_fallback_account(account_id: str, db: DBSession = Depends(get_db)):
+    acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+    db.delete(acc)
+    db.commit()
+    return {"status": "ok", "deleted_id": account_id}
+
+@router.post("/settings/fallback-queue/reorder")
+def reorder_fallback_queue(req: FallbackQueueReorderRequest, db: DBSession = Depends(get_db)):
+    for order, acc_id in enumerate(req.account_ids):
+        acc = db.query(ProviderAccount).filter(ProviderAccount.id == acc_id).first()
+        if acc:
+            acc.priority_order = order
+    db.commit()
+    return {"status": "ok"}
+
+# --- Provider Settings / Available AI Providers (Consolidated to Fallback Queue) ---
+@router.get("/settings/providers")
+def get_provider_settings(db: DBSession = Depends(get_db)):
+    accounts = fallback_queue_manager.get_accounts(db)
+    result = []
+    # All known providers
+    all_names = ["mock", "anthropic", "gemini", "openai", "ollama", "lmstudio", "vllm", "local_qwen"]
+    for name in all_names:
+        acc = next((a for a in accounts if a.provider_name == name and a.enabled), None)
+        result.append({
+            "provider_name": name,
+            "has_key": bool(acc and acc.encrypted_api_key),
+            "base_url": acc.base_url if acc else None,
+            "default_model": acc.default_model if acc else None,
+            "enabled": acc.enabled if acc else True,
+        })
+    return result
+
+@router.get("/providers/available")
+def get_available_providers(db: DBSession = Depends(get_db)):
+    """
+    Returns AI providers that have at least one account configured with an API key,
+    plus mock engine. Also indicates the first available provider.
+    """
+    accounts = fallback_queue_manager.get_accounts(db)
+    # Providers with configured API keys (or local/mock)
+    configured_providers = set()
+    first_available = None
+
+    for acc in accounts:
+        if not acc.enabled:
+            continue
+        has_key = bool(acc.encrypted_api_key)
+        is_local_or_mock = acc.provider_name in ("mock", "ollama", "lmstudio", "vllm", "local_qwen")
+        if has_key or is_local_or_mock:
+            configured_providers.add(acc.provider_name)
+            if not first_available and acc.status == "available":
+                first_available = acc.provider_name
+
+    # Mock engine is always built-in option
+    configured_providers.add("mock")
+    if not first_available:
+        first_available = "mock"
+
+    return {
+        "providers": list(configured_providers),
+        "first_available": first_available,
+    }
+
+# --- Gemini model catalog / discovery ---
+@router.get("/providers/gemini/models")
+def get_gemini_known_models():
+    """Curated list of Gemini models with known free-tier status (from a real key probe)."""
+    return {"models": KNOWN_GEMINI_MODELS, "verified_on": GEMINI_MODELS_VERIFIED_ON}
+
+@router.post("/providers/gemini/discover")
+async def discover_gemini_models(req: GeminiDiscoverRequest, db: DBSession = Depends(get_db)):
+    """
+    Ask Google which text models a key can see. Uses the typed api_key, or the saved key of
+    account_id. Each model is annotated with its known free-tier status.
+    """
+    api_key = (req.api_key or "").strip()
+    base_url = req.base_url
+    if not api_key and req.account_id:
+        acc = db.query(ProviderAccount).filter(ProviderAccount.id == req.account_id).first()
+        if not acc:
+            raise HTTPException(status_code=404, detail="Account not found")
+        if acc.encrypted_api_key:
+            try:
+                api_key = security_manager.decrypt_secret(acc.encrypted_api_key)
+            except Exception:
+                raise HTTPException(status_code=400, detail="Could not decrypt the saved key; re-enter it.")
+        base_url = base_url or acc.base_url
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Enter an API key first (or pick a saved account).")
+    try:
+        names = await discover_text_models(api_key, base_url)
+    except PermissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return {"models": annotate_gemini_models(names), "verified_on": GEMINI_MODELS_VERIFIED_ON}
