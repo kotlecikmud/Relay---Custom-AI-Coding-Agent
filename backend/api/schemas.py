@@ -40,7 +40,7 @@ class GeminiDiscoverRequest(BaseModel):
     base_url: Optional[str] = None
 
 class SessionCreateRequest(BaseModel):
-    project_id: str
+    project_id: Optional[str] = None
     title: Optional[str] = "New Session"
     provider: Optional[str] = "mock"
     model: Optional[str] = "mock-model"

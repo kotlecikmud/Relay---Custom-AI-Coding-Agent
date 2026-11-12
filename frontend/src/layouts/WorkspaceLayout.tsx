@@ -18,11 +18,32 @@ export const WorkspaceLayout: React.FC = () => {
     addMessage,
     setLiveStatus,
     setActiveSession,
+    setSessions,
   } = useAppStore();
 
-  // Load project files & git status
+  // Load project sessions, files & git status
   useEffect(() => {
     if (!activeProject) return;
+
+    api.getSessions(activeProject.id).then(async (sessions) => {
+      setSessions(sessions);
+      if (sessions.length > 0) {
+        if (!activeSession || !sessions.some((s) => s.id === activeSession.id)) {
+          setActiveSession(sessions[0]);
+        }
+      } else {
+        try {
+          const newSess = await api.createSession(activeProject.id, {
+            title: 'Main Session',
+            approval_mode: 'Supervised',
+          });
+          setSessions([newSess]);
+          setActiveSession(newSess);
+        } catch (err) {
+          console.error('Failed to create initial session:', err);
+        }
+      }
+    });
 
     api.getFiles(activeProject.id).then((res) => {
       setFileTree(res.tree || []);

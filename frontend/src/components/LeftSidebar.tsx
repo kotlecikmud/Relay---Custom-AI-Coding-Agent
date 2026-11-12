@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useAppStore } from '../stores/useAppStore';
 import { api } from '../services/api';
-import { Folder, FileCode, ChevronRight, ChevronDown, GitBranch, Plus, MessageSquare } from 'lucide-react';
+import { Folder, FileCode, ChevronRight, ChevronDown, GitBranch, Plus, MessageSquare, Trash2 } from 'lucide-react';
 import type { FileItem } from '../types';
 
 export const LeftSidebar: React.FC = () => {
@@ -23,8 +23,7 @@ export const LeftSidebar: React.FC = () => {
   const handleCreateSession = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeProject || !newSessionTitle.trim()) return;
-    const sess = await api.createSession({
-      project_id: activeProject.id,
+    const sess = await api.createSession(activeProject.id, {
       title: newSessionTitle.trim(),
     });
     setSessions([sess, ...sessions]);
@@ -160,18 +159,52 @@ export const LeftSidebar: React.FC = () => {
 
             <div className="space-y-1">
               {sessions.map((sess) => (
-                <button
+                <div
                   key={sess.id}
                   onClick={() => setActiveSession(sess)}
-                  className={`w-full text-left px-2 py-1.5 rounded text-xs flex items-center gap-2 truncate transition-colors ${
+                  className={`w-full text-left px-2 py-1.5 rounded text-xs flex items-center justify-between group cursor-pointer transition-colors ${
                     activeSession?.id === sess.id
                       ? 'bg-indigo-600 text-white font-medium'
                       : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                   }`}
                 >
-                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{sess.title}</span>
-                </button>
+                  <div className="flex items-center gap-2 truncate flex-1">
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{sess.title}</span>
+                  </div>
+                  <button
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      if (!confirm(`Delete session "${sess.title}"?`)) return;
+                      try {
+                        await api.deleteSession(sess.id);
+                        const remaining = sessions.filter((s) => s.id !== sess.id);
+                        setSessions(remaining);
+                        if (activeSession?.id === sess.id) {
+                          if (remaining.length > 0) {
+                            setActiveSession(remaining[0]);
+                          } else if (activeProject) {
+                            const newSess = await api.createSession(activeProject.id, {
+                              title: 'Main Session',
+                              approval_mode: 'Supervised',
+                            });
+                            setSessions([newSess]);
+                            setActiveSession(newSess);
+                          } else {
+                            setActiveSession(null);
+                          }
+                        }
+                      } catch (err: any) {
+                        console.error('Failed to delete session:', err);
+                        alert(`Failed to delete session: ${err.message || err}`);
+                      }
+                    }}
+                    className="text-slate-400 hover:text-red-300 p-1 rounded transition-colors"
+                    title="Delete session"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               ))}
             </div>
           </div>

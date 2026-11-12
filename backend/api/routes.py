@@ -197,11 +197,14 @@ def list_sessions(project_id: str, db: DBSession = Depends(get_db)):
     sessions = db.query(Session).filter(Session.project_id == project_id).order_by(Session.created_at.desc()).all()
     return sessions
 
-@router.post("/sessions")
-def create_session(req: SessionCreateRequest, db: DBSession = Depends(get_db)):
+@router.post("/projects/{project_id}/sessions")
+def create_project_session(project_id: str, req: SessionCreateRequest, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
     session = Session(
-        project_id=req.project_id,
-        title=req.title,
+        project_id=project_id,
+        title=req.title or "Main Session",
         provider=req.provider or "mock",
         model=req.model or "mock-model",
         approval_mode=req.approval_mode or "Supervised",
@@ -210,6 +213,44 @@ def create_session(req: SessionCreateRequest, db: DBSession = Depends(get_db)):
     db.commit()
     db.refresh(session)
     return session
+
+@router.post("/sessions")
+def create_session(req: SessionCreateRequest, db: DBSession = Depends(get_db)):
+    proj_id = req.project_id
+    if not proj_id:
+        raise HTTPException(status_code=400, detail="project_id is required")
+    proj = db.query(Project).filter(Project.id == proj_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    session = Session(
+        project_id=proj_id,
+        title=req.title or "Main Session",
+        provider=req.provider or "mock",
+        model=req.model or "mock-model",
+        approval_mode=req.approval_mode or "Supervised",
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return session
+
+@router.delete("/sessions/{session_id}")
+def delete_session(session_id: str, db: DBSession = Depends(get_db)):
+    session = db.query(Session).filter(Session.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    db.delete(session)
+    db.commit()
+    return {"status": "ok", "deleted_id": session_id}
+
+@router.delete("/projects/{project_id}/sessions/{session_id}")
+def delete_project_session(project_id: str, session_id: str, db: DBSession = Depends(get_db)):
+    session = db.query(Session).filter(Session.id == session_id, Session.project_id == project_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    db.delete(session)
+    db.commit()
+    return {"status": "ok", "deleted_id": session_id}
 
 @router.get("/sessions/{session_id}")
 def get_session(session_id: str, db: DBSession = Depends(get_db)):

@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 
 export const DashboardView: React.FC = () => {
-  const { projects, setProjects, setActiveProject, setCurrentView, setActiveSession } = useAppStore();
+  const { projects, setProjects, setActiveProject, setCurrentView, setActiveSession, setSessions } = useAppStore();
 
   // Modal states
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -36,14 +36,15 @@ export const DashboardView: React.FC = () => {
   const handleOpenProject = async (project: any) => {
     setActiveProject(project);
     const sessions = await api.getSessions(project.id);
+    setSessions(sessions);
     if (sessions.length > 0) {
       setActiveSession(sessions[0]);
     } else {
-      const newSess = await api.createSession({
-        project_id: project.id,
+      const newSess = await api.createSession(project.id, {
         title: 'Main Session',
         approval_mode: safetyMode,
       });
+      setSessions([newSess]);
       setActiveSession(newSess);
     }
     setCurrentView('workspace');

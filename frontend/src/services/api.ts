@@ -45,13 +45,19 @@ export const api = {
     const res = await fetch(`${API_BASE}/projects/${projectId}/sessions`);
     return res.json();
   },
-  async createSession(data: any) {
-    const res = await fetch(`${API_BASE}/sessions`, {
+  async createSession(projectId: string, data: any) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/sessions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    return res.json();
+    return parseOrThrow(res);
+  },
+  async deleteSession(sessionId: string) {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}`, {
+      method: 'DELETE',
+    });
+    return parseOrThrow(res);
   },
   async getSession(id: string) {
     const res = await fetch(`${API_BASE}/sessions/${id}`);

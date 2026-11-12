@@ -93,3 +93,48 @@ async def test_workspace_dir_migration_and_cancel():
         updated_proj = db2.query(Project).filter(Project.id == proj_id).first()
         assert Path(updated_proj.path).resolve() == (dir2 / "p1").resolve()
         db2.close()
+
+def test_project_sessions_lifecycle():
+    init_db()
+    # Create project
+    res = client.post("/api/projects", json={
+        "name": "SessionTestProj",
+        "creation_type": "empty",
+    })
+    assert res.status_code == 200
+    proj_data = res.json()
+    proj_id = proj_data["id"]
+
+    # List sessions initially
+    res_list = client.get(f"/api/projects/{proj_id}/sessions")
+    assert res_list.status_code == 200
+    sessions = res_list.json()
+    assert isinstance(sessions, list)
+
+    # Create session for project
+    res_create = client.post(f"/api/projects/{proj_id}/sessions", json={
+        "title": "Feature Session",
+        "approval_mode": "Autonomous",
+    })
+    assert res_create.status_code == 200
+    sess_data = res_create.json()
+    assert sess_data["title"] == "Feature Session"
+    assert sess_data["project_id"] == proj_id
+    sess_id = sess_data["id"]
+
+    # Verify session is in list
+    res_list2 = client.get(f"/api/projects/{proj_id}/sessions")
+    assert res_list2.status_code == 200
+    sessions2 = res_list2.json()
+    assert any(s["id"] == sess_id for s in sessions2)
+
+    # Delete session
+    res_del = client.delete(f"/api/sessions/{sess_id}")
+    assert res_del.status_code == 200
+    assert res_del.json()["deleted_id"] == sess_id
+
+    # Verify session is removed
+    res_list3 = client.get(f"/api/projects/{proj_id}/sessions")
+    assert res_list3.status_code == 200
+    sessions3 = res_list3.json()
+    assert not any(s["id"] == sess_id for s in sessions3)
