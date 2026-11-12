@@ -1,5 +1,5 @@
 import React from 'react';
-import Editor from '@monaco-editor/react';
+import Editor, { DiffEditor } from '@monaco-editor/react';
 import { useAppStore } from '../stores/useAppStore';
 import { api } from '../services/api';
 import { X, Save, GitCompare, Code } from 'lucide-react';
@@ -22,7 +22,6 @@ export const CenterWorkspace: React.FC = () => {
     if (!activeProject || !activeFile) return;
     try {
       await api.saveFile(activeProject.id, activeFile.path, activeFile.content);
-      // Update store isDirty
       updateFileContent(activeFile.path, activeFile.content);
     } catch (err) {
       console.error('Failed to save file', err);
@@ -38,6 +37,25 @@ export const CenterWorkspace: React.FC = () => {
     if (path.endsWith('.html')) return 'html';
     if (path.endsWith('.css')) return 'css';
     return 'plaintext';
+  };
+
+  const renderDiffLines = (diffText: string) => {
+    if (!diffText) return <div className="p-4 text-slate-500">No uncommitted changes detected in repository.</div>;
+    return diffText.split('\n').map((line, idx) => {
+      let className = 'text-slate-300 px-2 py-0.5';
+      if (line.startsWith('+') && !line.startsWith('+++')) {
+        className = 'text-emerald-400 bg-emerald-950/40 px-2 py-0.5';
+      } else if (line.startsWith('-') && !line.startsWith('---')) {
+        className = 'text-red-400 bg-red-950/40 px-2 py-0.5';
+      } else if (line.startsWith('@@')) {
+        className = 'text-cyan-400 font-semibold px-2 py-0.5';
+      }
+      return (
+        <div key={idx} className={className}>
+          {line || ' '}
+        </div>
+      );
+    });
   };
 
   return (
@@ -74,19 +92,17 @@ export const CenterWorkspace: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          {gitDiff && (
-            <button
-              onClick={() => setViewMode(viewMode === 'diff' ? 'editor' : 'diff')}
-              className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded transition-colors ${
-                viewMode === 'diff' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-              }`}
-            >
-              <GitCompare className="w-3.5 h-3.5" />
-              <span>Diff</span>
-            </button>
-          )}
+          <button
+            onClick={() => setViewMode(viewMode === 'diff' ? 'editor' : 'diff')}
+            className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded transition-colors ${
+              viewMode === 'diff' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+            }`}
+          >
+            <GitCompare className="w-3.5 h-3.5" />
+            <span>{viewMode === 'diff' ? 'Editor' : 'Diff'}</span>
+          </button>
 
-          {activeFile && (
+          {activeFile && viewMode === 'editor' && (
             <button
               onClick={handleSave}
               disabled={!activeFile.isDirty}
@@ -102,9 +118,27 @@ export const CenterWorkspace: React.FC = () => {
       {/* Main Workspace Content */}
       <div className="flex-1 overflow-hidden relative">
         {viewMode === 'diff' ? (
-          <div className="h-full w-full p-4 overflow-auto font-mono text-xs bg-slate-950 text-slate-300 whitespace-pre">
-            {gitDiff || 'No uncommitted changes detected in repository.'}
-          </div>
+          activeFile ? (
+            <DiffEditor
+              height="100%"
+              language={getLanguage(activeFile.path)}
+              theme="vs-dark"
+              original={activeFile.originalContent}
+              modified={activeFile.content}
+              options={{
+                renderSideBySide: true,
+                readOnly: true,
+                minimap: { enabled: false },
+                fontSize: 13,
+                fontFamily: 'JetBrains Mono, Fira Code, monospace',
+                automaticLayout: true,
+              }}
+            />
+          ) : (
+            <div className="h-full w-full overflow-auto font-mono text-xs bg-slate-950">
+              {renderDiffLines(gitDiff)}
+            </div>
+          )
         ) : activeFile ? (
           <Editor
             height="100%"
