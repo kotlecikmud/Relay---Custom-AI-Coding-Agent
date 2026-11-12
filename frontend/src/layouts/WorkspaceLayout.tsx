@@ -16,6 +16,8 @@ export const WorkspaceLayout: React.FC = () => {
     setActiveTask,
     setPendingApproval,
     addMessage,
+    setLiveStatus,
+    setActiveSession,
   } = useAppStore();
 
   // Load project files & git status
@@ -86,8 +88,33 @@ export const WorkspaceLayout: React.FC = () => {
       applyTaskUpdate(data, { status: 'Failed', error_message: data.error });
     });
 
+    // One-line live status ("Thinking...", "Reading foo.py", "Quota reached on Key A - switching to Key B...")
+    eventSource.addEventListener('progress', (e) => {
+      const data = JSON.parse(e.data);
+      setLiveStatus(data.phase === 'idle' ? null : { phase: data.phase, text: data.text });
+    });
+
+    // Key / provider handoff after quota end: switch the session indicator and leave a thin notice in the chat
+    eventSource.addEventListener('provider_switched', (e) => {
+      const data = JSON.parse(e.data);
+      const from = data.from_label || data.from;
+      const to = data.to_label || data.to;
+      addMessage({
+        id: `notice-${Date.now()}-${Math.random()}`,
+        session_id: activeSession.id,
+        role: 'notice',
+        content: `Switched ${from ? `from ${from} ` : ''}to ${to}${data.reason ? ` (${data.reason})` : ''}`,
+        created_at: new Date().toISOString(),
+      });
+      const current = useAppStore.getState().activeSession;
+      if (current && current.id === activeSession.id && data.to) {
+        setActiveSession({ ...current, provider: data.to });
+      }
+    });
+
     eventSource.addEventListener('task_status', (e) => {
       const data = JSON.parse(e.data);
+      if (['Completed', 'Failed', 'Cancelled'].includes(data.status)) setLiveStatus(null);
       const patch: Record<string, any> = { status: data.status };
       if (data.summary !== undefined) patch.result_summary = data.summary;
       if (data.error) patch.error_message = data.error;
@@ -123,6 +150,7 @@ export const WorkspaceLayout: React.FC = () => {
 
     return () => {
       window.clearInterval(poll);
+      setLiveStatus(null);
       eventSource.close();
     };
   }, [activeSession?.id]);

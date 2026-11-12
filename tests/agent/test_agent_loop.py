@@ -1,6 +1,5 @@
 import pytest
 import tempfile
-import asyncio
 from pathlib import Path
 from backend.database.models import init_db, SessionLocal, Project, Session, Task, Message
 from backend.agent.loop import AgentLoop

@@ -1,9 +1,8 @@
 import os
-import json
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any
 from backend.vcs.manager import GitManager
-from backend.security.manager import security_manager
+from backend.tools.ignore_rules import is_ignored_directory, is_ignored_filename
 
 FRAMEWORK_SIGNATURES = {
     "package.json": ("Node.js / JavaScript / TypeScript", ["npm", "react", "vue", "next", "vite", "express"]),
@@ -58,7 +57,8 @@ class ProjectDetector:
         # Inspect root files and one level down
         for root, dirs, files in os.walk(path):
             # Exclude node_modules, .git, venv, DPC
-            dirs[:] = [d for d in dirs if d not in [".git", "node_modules", "venv", ".venv", "DPC", "dist", "build", "__pycache__"]]
+            dirs[:] = [d for d in dirs if not is_ignored_directory(d, Path(root))]
+            files = [f for f in files if not is_ignored_filename(f)]
             
             for file in files:
                 ext = Path(file).suffix

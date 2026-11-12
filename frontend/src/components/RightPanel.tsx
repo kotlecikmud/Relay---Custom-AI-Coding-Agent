@@ -11,14 +11,18 @@ import {
   Pause,
   Play,
   Square,
-  Terminal,
   Shield,
   Sparkles,
   ClipboardList,
   MessageSquare,
   FileText,
   Clock,
+  ChevronRight,
+  ChevronDown,
+  Wrench,
+  ArrowLeftRight,
 } from 'lucide-react';
+import { buildChatItems, describeCall, summarizeActivity } from './chatActivity';
 
 const summarizeArgs = (args: unknown): string => {
   try {
@@ -27,6 +31,69 @@ const summarizeArgs = (args: unknown): string => {
   } catch {
     return '';
   }
+};
+
+/** "Thinking" + three animated dots, shown while we wait for the AI provider. */
+const ThinkingDots: React.FC = () => (
+  <span className="inline-flex items-end">
+    Thinking
+    {[0, 1, 2].map((i) => (
+      <span key={i} className="animate-bounce" style={{ animationDelay: `${i * 150}ms` }}>
+        .
+      </span>
+    ))}
+  </span>
+);
+
+/** The live status line; shows elapsed seconds after 10s so "slow" is distinguishable from "stuck". */
+const LiveLine: React.FC<{ phase: string; text: string }> = ({ phase, text }) => {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    setSecs(0);
+    const t = window.setInterval(() => setSecs((v) => v + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [phase, text]);
+  return (
+    <div className="flex items-center gap-2 px-1.5 py-1 text-[11px] text-indigo-300" aria-live="polite">
+      <span className="relative flex h-2 w-2 shrink-0">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-60" />
+        <span className="relative inline-flex h-2 w-2 rounded-full bg-indigo-400" />
+      </span>
+      <span className="truncate" title={text}>
+        {phase === 'thinking' && text === 'Thinking...' ? <ThinkingDots /> : text}
+      </span>
+      {secs >= 10 && <span className="shrink-0 text-slate-500">· {secs}s</span>}
+    </div>
+  );
+};
+
+/** A whole run of tool calls collapsed into one clickable line. */
+const ActivityRow: React.FC<{ calls: any[]; showDetails: boolean }> = ({ calls, showDetails }) => {
+  const [open, setOpen] = useState(false);
+  const expanded = open || showDetails;
+  return (
+    <div className="text-[11px] text-slate-500">
+      <button
+        onClick={() => setOpen(!open)}
+        className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left hover:bg-slate-900 hover:text-slate-300"
+        title={expanded ? 'Hide steps' : 'Show steps'}
+      >
+        {expanded ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
+        <Wrench className="h-3 w-3 shrink-0 text-slate-600" />
+        <span className="truncate">{summarizeActivity(calls)}</span>
+      </button>
+      {expanded && (
+        <div className="ml-5 mt-0.5 space-y-0.5 border-l border-slate-800 pl-2">
+          {calls.map((tc: any, j: number) => (
+            <div key={tc.id || j} className="truncate font-mono text-[10.5px] text-slate-500" title={summarizeArgs(tc.arguments)}>
+              {describeCall(tc)}
+              {showDetails && <span className="ml-1 text-slate-600">{summarizeArgs(tc.arguments)}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 };
 
 export const RightPanel: React.FC = () => {
@@ -39,6 +106,9 @@ export const RightPanel: React.FC = () => {
     setActiveSession,
     setActiveTask,
     setPendingApproval,
+    liveStatus,
+    showToolDetails,
+    toggleToolDetails,
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<'chat' | 'notes'>('chat');
@@ -149,6 +219,11 @@ export const RightPanel: React.FC = () => {
       console.error('Failed to change approval mode', err);
     }
   };
+
+  const chatItems = React.useMemo(() => buildChatItems(messages), [messages]);
+  // Show the live line while the agent is working; fall back to "Thinking..." before the first event arrives.
+  const agentBusy = !!activeTask && ['Created', 'Planning', 'Running', 'Switching provider'].includes(activeTask.status);
+  const live = pendingApproval ? null : agentBusy || sending ? liveStatus ?? { phase: 'thinking', text: 'Thinking...' } : null;
 
   const latestCheckpoint = checkpoints.length > 0 ? checkpoints[0] : null;
   const progressNotes = latestCheckpoint?.state_snapshot?.progress_notes;
@@ -280,6 +355,15 @@ export const RightPanel: React.FC = () => {
           >
             <ClipboardList className="w-3.5 h-3.5" /> Progress & Notes
           </button>
+          <button
+            onClick={toggleToolDetails}
+            className={`ml-1 px-2 py-1 rounded-lg flex items-center gap-1 text-[10px] transition-colors ${
+              showToolDetails ? 'bg-slate-800 text-slate-200' : 'text-slate-500 hover:text-slate-300'
+            }`}
+            title="Show every tool call in the chat (hidden by default)"
+          >
+            <Wrench className="w-3 h-3" /> Details
+          </button>
         </div>
       </div>
 
@@ -287,18 +371,25 @@ export const RightPanel: React.FC = () => {
       {activeTab === 'chat' && (
         <div className="flex-1 flex flex-col min-h-0">
           <div className="flex-1 overflow-y-auto p-3 space-y-3">
-            {messages.filter(Boolean).map((msg: any, i: number) => {
-              const toolCalls: any[] = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-              const hasText = typeof msg.content === 'string' && msg.content.trim().length > 0;
-              if (!hasText && toolCalls.length === 0) return null;
+            {chatItems.map((item) => {
+              if (item.kind === 'notice') {
+                return (
+                  <div key={item.key} className="flex items-center gap-1.5 px-1.5 text-[11px] text-amber-300/80">
+                    <ArrowLeftRight className="h-3 w-3 shrink-0" />
+                    <span className="truncate" title={item.text}>{item.text}</span>
+                  </div>
+                );
+              }
+              if (item.kind === 'activity') {
+                return <ActivityRow key={item.key} calls={item.calls} showDetails={showToolDetails} />;
+              }
+              const msg: any = item.msg;
               return (
                 <div
-                  key={msg.id || i}
+                  key={item.key}
                   className={`p-3 rounded-lg text-xs leading-relaxed ${
                     msg.role === 'user'
                       ? 'bg-indigo-600/20 border border-indigo-500/30 text-slate-100 ml-4'
-                      : msg.role === 'tool'
-                      ? 'bg-slate-900 border border-slate-800 font-mono text-[11px] text-slate-400'
                       : 'bg-slate-900/80 border border-slate-800/80 text-slate-200 mr-2'
                   }`}
                 >
@@ -307,35 +398,21 @@ export const RightPanel: React.FC = () => {
                       <>
                         <User className="w-3 h-3 text-indigo-400" /> You
                       </>
-                    ) : msg.role === 'tool' ? (
-                      <>
-                        <Terminal className="w-3 h-3 text-emerald-400" /> Tool Output
-                      </>
                     ) : (
                       <>
                         <Bot className="w-3 h-3 text-indigo-400" /> Agent
                       </>
                     )}
                   </div>
-                  {hasText && (
-                    <div className="prose prose-invert prose-xs max-w-none break-words">
-                      <ReactMarkdown>{msg.content}</ReactMarkdown>
-                    </div>
-                  )}
-                  {toolCalls.map((tc: any, j: number) => (
-                    <div
-                      key={tc.id || j}
-                      className="mt-1.5 flex items-start gap-1.5 rounded bg-slate-950/60 px-2 py-1 font-mono text-[11px] text-emerald-300/90"
-                    >
-                      <Terminal className="mt-0.5 h-3 w-3 shrink-0" />
-                      <span className="break-all">
-                        {tc.name}({summarizeArgs(tc.arguments)})
-                      </span>
-                    </div>
-                  ))}
+                  <div className="prose prose-invert prose-xs max-w-none break-words">
+                    <ReactMarkdown>{msg.content}</ReactMarkdown>
+                  </div>
                 </div>
               );
             })}
+
+            {/* Live one-line status: "Thinking...", "Reading foo.py", "Quota reached on ... switching ..." */}
+            {live && <LiveLine phase={live.phase} text={live.text} />}
 
             {/* Approval Modal Box if Pending */}
             {pendingApproval && (

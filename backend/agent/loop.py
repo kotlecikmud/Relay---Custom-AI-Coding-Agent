@@ -18,10 +18,10 @@ from backend.database.models import (
     SessionLocal,
 )
 from backend.providers.base import ChatMessage, ToolCallRequest
-from backend.providers.registry import provider_registry, DEFAULT_PRIORITY
-from backend.providers.fallback_queue import fallback_queue_manager
-from backend.agent.tool_executor import ToolExecutor, TOOL_DEFINITIONS
+from backend.agent.provider_router import ProviderRouter, AllProvidersExhausted
+from backend.agent.tool_executor import ToolExecutor, TOOL_DEFINITIONS, describe_tool_call
 from backend.context.manager import ContextManager
+from backend.context.repo_index import RepoIndexStore
 from backend.api.sse import sse_manager
 
 logger = logging.getLogger(__name__)
@@ -48,8 +48,30 @@ class AgentLoop:
         self._approval_decision = decision
         self._pending_approval_event.set()
 
+    async def _progress(self, session_id: str, phase: str, text: str = ""):
+        """Single-line live status for the chat ('thinking', 'tool', 'scanning', 'switching', 'waiting', 'idle')."""
+        await sse_manager.broadcast_event(session_id, "progress", {"task_id": self.task_id, "phase": phase, "text": text})
+
+    @staticmethod
+    def _files_touched(db: DBSession, task_id: str) -> List[str]:
+        files: List[str] = []
+        for te in db.query(ToolExecutionModel).filter(ToolExecutionModel.task_id == task_id).all():
+            if te.parameters and isinstance(te.parameters, dict):
+                f = te.parameters.get("filepath")
+                if f and f not in files:
+                    files.append(f)
+        return files
+
+    async def _fail(self, db: DBSession, task: TaskModel, session_id: str, message: str):
+        task.status = "Failed"
+        task.error_message = message[:2000]
+        db.commit()
+        await sse_manager.broadcast_event(session_id, "task_error", {"task_id": task.id, "error": task.error_message})
+        await sse_manager.broadcast_event(session_id, "task_status", {"task_id": task.id, "status": "Failed", "error": task.error_message})
+
     async def run(self):
         db: DBSession = SessionLocal()
+        session_id: Optional[str] = None
         try:
             task = db.query(TaskModel).filter(TaskModel.id == self.task_id).first()
             if not task:
@@ -58,6 +80,7 @@ class AgentLoop:
             session = db.query(SessionModel).filter(SessionModel.id == task.session_id).first()
             project = db.query(ProjectModel).filter(ProjectModel.id == session.project_id).first()
             
+            session_id = session.id
             tool_executor = ToolExecutor(Path(project.path))
             workspace_path = Path(project.path)
 
@@ -65,23 +88,50 @@ class AgentLoop:
             db.commit()
             await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Running"})
 
+            # Environment understanding: scan the repo once (off the event loop) and give the model a map
+            repo_context = None
+            try:
+                await self._progress(session.id, "scanning", "Checking repository index...")
+                # Loads the stored index and only re-reads files that changed since; builds + saves it the first time.
+                repo_map, index_info = await RepoIndexStore.refresh(db, project.id, workspace_path)
+                focus = repo_map.relevant_files(task.prompt, limit=8)
+                repo_context = repo_map.render(focus_files=focus)
+                await self._progress(session.id, "scanning", index_info["message"])
+                await sse_manager.broadcast_event(session.id, "repo_scanned", {
+                    "task_id": task.id,
+                    "files": len(repo_map.files),
+                    "folders": len(repo_map.dir_counts),
+                    "languages": repo_map.languages,
+                    "focus_files": focus,
+                    "seconds": repo_map.scan_seconds,
+                    "source": index_info["source"],          # built | updated | cached
+                    "reused": index_info.get("reused", 0),
+                    "reparsed": index_info.get("reparsed", 0),
+                    "added": index_info.get("added", 0),
+                    "removed": index_info.get("removed", 0),
+                })
+            except Exception:
+                logger.exception("Repository scan failed for task %s; continuing without a map", self.task_id)
+
             # Load project memories
             memories = ContextManager.load_project_memory(db, project.id)
-            system_prompt = ContextManager.build_system_prompt(project, memories)
+            base_system_prompt = ContextManager.build_system_prompt(project, memories, repo_context=repo_context)
 
-            # Reconstruct conversation history
-            messages: List[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
+            # Reconstruct conversation history (repaired so any provider can replay it after a handoff)
+            messages: List[ChatMessage] = [ChatMessage(role="system", content=base_system_prompt)]
             history = db.query(MessageModel).filter(MessageModel.session_id == session.id).order_by(MessageModel.created_at.asc()).all()
+            hist_msgs: List[ChatMessage] = []
             for msg in history:
                 tc_objs = None
                 if msg.tool_calls:
                     tc_objs = [ToolCallRequest(**tc) for tc in msg.tool_calls]
-                messages.append(ChatMessage(
+                hist_msgs.append(ChatMessage(
                     role=msg.role,
-                    content=msg.content,
+                    content=msg.content or "",
                     tool_call_id=msg.tool_call_id,
                     tool_calls=tc_objs,
                 ))
+            messages.extend(ContextManager.sanitize_history(hist_msgs))
 
             # Current active provider & model (can be switched mid-task)
             current_provider_name = session.provider or "mock"
@@ -90,7 +140,52 @@ class AgentLoop:
             if current_provider_name != "mock" and current_model == "mock-model":
                 current_model = None
 
-            while task.iteration < task.max_iterations:
+            async def emit(event_type: str, payload: Dict[str, Any]):
+                await sse_manager.broadcast_event(session.id, event_type, {"task_id": task.id, **payload})
+
+            notes: Dict[str, Optional[str]] = {"handoff": None, "wrapup": None, "stuck": None}
+            counters = {"dupes": 0, "empty": 0, "lockout": 0, "extensions": 0, "last_progress": 0}
+            EXPLORE_TOOLS = {"search_files", "find_files", "list_dir"}
+            MAX_AUTO_EXTENSIONS, AUTO_EXTEND_STEPS, PROGRESS_WINDOW = 2, 30, 15
+
+            def compose_system() -> str:
+                return "\n\n".join([base_system_prompt, *[n for n in notes.values() if n]])
+
+            def build_handoff_prompt(from_label, to_label, reason) -> str:
+                steps = [s_.description for s_ in db.query(TaskStepModel).filter(TaskStepModel.task_id == task.id).order_by(TaskStepModel.step_number).all()]
+                notes["handoff"] = ContextManager.build_handoff_note(from_label, to_label, reason, task.prompt, steps, self._files_touched(db, task.id))
+                return compose_system()
+
+            # Identical read-only lookups are answered from "already done" instead of burning a step again
+            seen_lookups: set = set()
+            WRITE_TOOLS = {"write_file", "edit_file", "delete_file", "run_terminal", "git_commit"}
+
+            def handoff_hook(msgs, from_label, to_label, reason):
+                if not msgs or msgs[0].role != "system":
+                    return msgs
+                return [ChatMessage(role="system", content=build_handoff_prompt(from_label, to_label, reason)), *msgs[1:]]
+
+            router = ProviderRouter(
+                session_id=session.id,
+                provider_name=current_provider_name,
+                model=current_model,
+                emit=emit,
+                should_cancel=lambda: self._cancel_requested,
+                handoff_hook=handoff_hook,
+            )
+
+            while True:
+                if task.iteration >= task.max_iterations:
+                    made_progress = counters["last_progress"] and task.iteration - counters["last_progress"] <= PROGRESS_WINDOW
+                    if made_progress and counters["extensions"] < MAX_AUTO_EXTENSIONS:
+                        counters["extensions"] += 1
+                        task.max_iterations += AUTO_EXTEND_STEPS
+                        notes["wrapup"] = None
+                        messages[0] = ChatMessage(role="system", content=compose_system())
+                        db.commit()
+                        await self._progress(session.id, "thinking", f"Making progress - extended step budget to {task.max_iterations}")
+                    else:
+                        break
                 if self._cancel_requested:
                     task.status = "Cancelled"
                     db.commit()
@@ -106,116 +201,51 @@ class AgentLoop:
                 task.iteration += 1
                 db.commit()
 
+                # Running low on steps: tell the model to stop exploring and deliver
+                if task.iteration == task.max_iterations - 3:
+                    notes["wrapup"] = (
+                        f"[Step budget] Only {task.max_iterations - task.iteration + 1} steps remain. Stop exploring now: "
+                        "apply the change you have identified, or if you cannot, reply with a clear summary of what you found "
+                        "(files, root cause, proposed edit) so the work can be continued."
+                    )
+                    messages[0] = ChatMessage(role="system", content=compose_system())
+
                 # Compact context if necessary
                 compacted_messages = ContextManager.compact_context(messages)
 
-                # Get provider instance using Global Fallback Queue if configured, else default chain
-                provider = None
-                response = None
-                errors: List[str] = []
-
-                # Fetch available accounts from global queue
-                active_accounts = fallback_queue_manager.get_active_queue(db)
-
-                if active_accounts and current_provider_name != "mock":
-                    # Use global priority queue
-                    for acc in active_accounts:
-                        try:
-                            candidate_provider = fallback_queue_manager.create_provider_instance(acc)
-                            response = await candidate_provider.chat_complete(
-                                messages=compacted_messages,
-                                tools=TOOL_DEFINITIONS,
-                                model=acc.default_model or current_model,
-                            )
-                            provider = candidate_provider
-                            if acc.provider_name != current_provider_name:
-                                await sse_manager.broadcast_event(session.id, "provider_switched", {
-                                    "from": current_provider_name,
-                                    "to": acc.provider_name,
-                                    "account_label": acc.label,
-                                    "reason": "Global fallback queue priority execution",
-                                })
-                                current_provider_name = acc.provider_name
-                                session.provider = acc.provider_name
-                                db.commit()
-                            break
-                        except Exception as exc:
-                            err_str = str(exc)
-                            errors.append(f"{acc.label} ({acc.provider_name}): {err_str}")
-                            if isinstance(exc, PermissionError):
-                                # Key rejected / not configured: disable until the user edits or re-tests it
-                                fallback_queue_manager.mark_error(db, acc.id, err_str)
-                                await sse_manager.broadcast_event(session.id, "account_error", {
-                                    "account_id": acc.id,
-                                    "label": acc.label,
-                                    "reason": err_str,
-                                })
-                                continue
-                            # Check if 429 / quota error
-                            if "429" in err_str or "quota" in err_str.lower() or "rate limit" in err_str.lower():
-                                reset_at = fallback_queue_manager.parse_quota_reset_info(err_str)
-                                fallback_queue_manager.mark_rate_limited(db, acc.id, err_str, reset_at)
-                                await sse_manager.broadcast_event(session.id, "account_rate_limited", {
-                                    "account_id": acc.id,
-                                    "label": acc.label,
-                                    "reset_at": reset_at.isoformat() if reset_at else None,
-                                    "reason": err_str,
-                                })
-                            continue
-                else:
-                    # Fallback to standard registry chain
-                    if current_provider_name == "mock":
-                        fallback_chain = ["mock"]
-                    else:
-                        fallback_chain = [current_provider_name] + [
-                            p for p in DEFAULT_PRIORITY if p not in (current_provider_name, "mock")
-                        ]
-
-                    for p_name in fallback_chain:
-                        is_primary = p_name == current_provider_name
-                        try:
-                            provider = provider_registry.get_provider(p_name, db=db)
-                            response = await provider.chat_complete(
-                                messages=compacted_messages,
-                                tools=TOOL_DEFINITIONS,
-                                model=current_model if is_primary else None,
-                            )
-                        except (PermissionError, ValueError) as cfg_err:
-                            errors.append(f"{p_name}: {cfg_err}")
-                            if is_primary:
-                                task.status = "Failed"
-                                task.error_message = f"Provider '{p_name}' is not usable: {cfg_err}"[:2000]
-                                db.commit()
-                                await sse_manager.broadcast_event(session.id, "task_error", {"task_id": task.id, "error": task.error_message})
-                                await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Failed", "error": task.error_message})
-                                return
-                            continue
-                        except Exception as exc:
-                            errors.append(f"{p_name}: {exc}")
-                            continue
-
-                        if not is_primary:
-                            await sse_manager.broadcast_event(session.id, "provider_switched", {
-                                "from": current_provider_name,
-                                "to": p_name,
-                                "reason": "Recoverable error fallback",
-                            })
-                            current_provider_name = p_name
-                            current_model = None
-                            session.provider = p_name
-                            db.commit()
-                        break
-
-                if not response:
-                    task.status = "Failed"
-                    task.error_message = ("All available providers failed: " + " | ".join(errors))[:2000]
-                    db.commit()
-                    await sse_manager.broadcast_event(session.id, "task_error", {"task_id": task.id, "error": task.error_message})
-                    await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Failed", "error": task.error_message})
+                # Ask the model. The router picks the API key, retries, hands off to the next key/provider on
+                # quota / rate-limit / outage, and tells us when that happened.
+                tools_now = TOOL_DEFINITIONS
+                if counters["lockout"] > 0:
+                    tools_now = [t for t in TOOL_DEFINITIONS if t.name not in EXPLORE_TOOLS]
+                    counters["lockout"] -= 1
+                    if counters["lockout"] == 0:
+                        notes["stuck"] = None
+                        messages[0] = ChatMessage(role="system", content=compose_system())
+                await self._progress(session.id, "thinking", "Thinking...")
+                try:
+                    route = await router.complete(db, compacted_messages, tools_now)
+                except AllProvidersExhausted as exhausted:
+                    msg = str(exhausted)
+                    if exhausted.not_usable:
+                        msg = msg  # already explains which provider is not usable
+                    await self._fail(db, task, session.id, msg)
                     return
+                response, provider = route.response, route.provider
+                current_provider_name = route.provider_name
+                used_model = route.model or getattr(provider, "default_model", None) or "unknown"
+
+                if route.switched:
+                    session.provider = route.provider_name
+                    session.model = route.model
+                    db.commit()
+                    # Keep the handoff note in the context for the following iterations too
+                    messages[0] = ChatMessage(
+                        role="system",
+                        content=build_handoff_prompt(route.from_label, route.account_label, route.switch_reason),
+                    )
 
                 # Record usage
-                used_model = current_model or getattr(provider, "default_model", None) or "unknown"
                 usage_rec = UsageRecordModel(
                     session_id=session.id,
                     task_id=task.id,
@@ -295,6 +325,7 @@ class AgentLoop:
                     if self._cancel_requested:
                         task.status = "Cancelled"
                         db.commit()
+                        await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Cancelled"})
                         return
 
                     requires_approval = tool_executor.check_requires_approval(tc.name, tc.arguments, session.approval_mode)
@@ -322,6 +353,7 @@ class AgentLoop:
                         })
 
                         # Wait for user approval
+                        await self._progress(session.id, "idle")
                         self._pending_approval_event.clear()
                         await self._pending_approval_event.wait()
 
@@ -351,26 +383,58 @@ class AgentLoop:
                         task.status = "Running"
                         db.commit()
 
-                    # Execute tool
+                    # Execute tool (one short progress line instead of a chat bubble per call)
+                    await self._progress(session.id, "tool", describe_tool_call(tc.name, tc.arguments))
                     start_t = time.time()
                     try:
-                        tool_result = await tool_executor.execute_tool(tc.name, tc.arguments)
+                        lookup_key = (tc.name, json.dumps(tc.arguments, sort_keys=True, default=str))
+                        is_dupe = False
+                        if tc.name in WRITE_TOOLS:
+                            seen_lookups.clear()  # the workspace changed, earlier lookups may now differ
+                            tool_result = await tool_executor.execute_tool(tc.name, tc.arguments)
+                            counters["last_progress"] = task.iteration
+                        elif lookup_key in seen_lookups and tc.name in ("search_files", "find_files", "list_dir", "read_file"):
+                            is_dupe = True
+                            tool_result = {
+                                "duplicate": True,
+                                "note": "You already ran this exact call earlier and nothing has changed since; its result is above. "
+                                        "Do not repeat it. Read a promising file with read_file, or use a different query.",
+                            }
+                        else:
+                            tool_result = await tool_executor.execute_tool(tc.name, tc.arguments)
+                            seen_lookups.add(lookup_key)
+
+                        # Stuck detection: repeated identical lookups / many empty searches -> withhold search tools
+                        counters["dupes"] = counters["dupes"] + 1 if is_dupe else 0
+                        empty_search = tc.name == "search_files" and isinstance(tool_result, dict) and not tool_result.get("results")
+                        counters["empty"] = counters["empty"] + 1 if empty_search else 0
+                        if (counters["dupes"] >= 2 or counters["empty"] >= 4) and counters["lockout"] == 0:
+                            counters["lockout"], counters["dupes"], counters["empty"] = 3, 0, 0
+                            notes["stuck"] = (
+                                "[Stuck] You are repeating the same searches without new information. Searching is disabled for the next "
+                                "few steps. Use read_file on the most promising file from the results so far, then make the change, or "
+                                "reply with what you have found and what is blocking you."
+                            )
+                            messages[0] = ChatMessage(role="system", content=compose_system())
+                            await self._progress(session.id, "thinking", "Repeating searches - asking the agent to read files instead")
                         dur = time.time() - start_t
                         tool_exec.status = "completed"
                         tool_exec.output = json.dumps(tool_result) if isinstance(tool_result, dict) else str(tool_result)
                         tool_exec.execution_time_seconds = dur
                         db.commit()
 
+                        # The full output stays in ToolExecution; the model only ever sees a bounded version
+                        model_output = ContextManager.truncate_tool_output(tool_exec.output)
                         tool_msg = MessageModel(
                             session_id=session.id,
                             role="tool",
-                            content=tool_exec.output,
+                            content=model_output,
                             tool_call_id=tc.id,
                         )
                         db.add(tool_msg)
                         db.commit()
 
-                        messages.append(ChatMessage(role="tool", content=tool_exec.output, tool_call_id=tc.id))
+                        messages.append(ChatMessage(role="tool", content=model_output, tool_call_id=tc.id))
 
                         await sse_manager.broadcast_event(session.id, "tool_completed", {
                             "tool_call_id": tc.id,
@@ -401,13 +465,7 @@ class AgentLoop:
                         })
 
                 # Collect modified files and compile progress notes
-                modified_files = []
-                recent_executions = db.query(ToolExecutionModel).filter(ToolExecutionModel.task_id == task.id).all()
-                for te in recent_executions:
-                    if te.parameters and isinstance(te.parameters, dict):
-                        f = te.parameters.get("filepath")
-                        if f and f not in modified_files:
-                            modified_files.append(f)
+                modified_files = self._files_touched(db, task.id)
 
                 pending_steps = db.query(TaskStepModel).filter(TaskStepModel.task_id == task.id, TaskStepModel.status == "pending").all()
                 completed_steps = db.query(TaskStepModel).filter(TaskStepModel.task_id == task.id, TaskStepModel.status == "completed").all()
@@ -443,11 +501,19 @@ class AgentLoop:
                     "description": chk.description,
                 })
 
-            # Max iterations reached
-            task.status = "Completed"
-            task.result_summary = "Reached maximum iteration limit."
+            # Step limit reached without a final answer: say so instead of reporting success
+            touched = self._files_touched(db, task.id)
+            limit_text = (
+                f"I used all {task.max_iterations} steps without finishing, so this task is NOT complete. "
+                + (f"Files looked at or changed so far: {', '.join(touched[:12])}. " if touched else "I had not opened any file yet. ")
+                + "Reply \"continue\" (or give a narrower hint such as the file or function to change) and I will pick up from here."
+            )
+            db.add(MessageModel(session_id=session.id, role="assistant", content=limit_text))
+            task.status = "Failed"
+            task.error_message = limit_text
             db.commit()
-            await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Completed"})
+            await sse_manager.broadcast_event(session.id, "message", {"role": "assistant", "content": limit_text, "tool_calls": []})
+            await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Failed", "error": limit_text})
 
         except asyncio.CancelledError:
             raise
@@ -467,4 +533,9 @@ class AgentLoop:
             except Exception:
                 logger.exception("Could not record failure for task %s", self.task_id)
         finally:
+            if session_id:
+                try:
+                    await self._progress(session_id, "idle")  # always clear the live status line
+                except Exception:
+                    pass
             db.close()

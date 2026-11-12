@@ -68,6 +68,23 @@ class FallbackQueueManager:
         if changed:
             db.commit()
 
+    def has_enabled_accounts(self, db: Session) -> bool:
+        return db.query(ProviderAccount).filter(ProviderAccount.enabled == True).count() > 0
+
+    def seconds_until_next_available(self, db: Session) -> Optional[float]:
+        """Seconds until the soonest rate-limited (enabled) account comes back, or None if none will."""
+        self.refresh_availabilities(db)
+        now = get_utc_now()
+        waits = []
+        for acc in db.query(ProviderAccount).filter(
+            ProviderAccount.enabled == True,
+            ProviderAccount.status == "rate_limited",
+            ProviderAccount.reset_at != None,
+        ).all():
+            t = acc.reset_at if acc.reset_at.tzinfo else acc.reset_at.replace(tzinfo=timezone.utc)
+            waits.append(max(0.0, (t - now).total_seconds()))
+        return min(waits) if waits else None
+
     def mark_rate_limited(self, db: Session, account_id: str, reason: str, reset_at: Optional[datetime] = None):
         acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
         if acc:
@@ -302,6 +319,10 @@ class FallbackQueueManager:
                         return datetime.fromtimestamp(now.timestamp() + secs, timezone.utc)
                 except Exception:
                     pass
+
+        m_ra = re.search(r"retry-after:\s*(\d+(?:\.\d+)?)", error_text, re.IGNORECASE)
+        if m_ra:
+            return datetime.fromtimestamp(now.timestamp() + float(m_ra.group(1)), timezone.utc)
 
         # Text parsing for messages like "retry in 14h46m41s", "retryDelay": "53201s", or "try again in 30s"
         m_retry_delay = re.search(r'"retryDelay":\s*"(\d+)s"', error_text)

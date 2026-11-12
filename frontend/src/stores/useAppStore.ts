@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting } from '../types';
+import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting, LiveStatus } from '../types';
 
 interface AppState {
   // Navigation
@@ -42,6 +42,12 @@ interface AppState {
   addMessage: (msg: Message) => void;
   setActiveTask: (task: Task | null) => void;
   setPendingApproval: (approval: any | null) => void;
+
+  // Compact progress ("Thinking...", "Reading foo.py") and tool-detail visibility
+  liveStatus: LiveStatus | null;
+  setLiveStatus: (status: LiveStatus | null) => void;
+  showToolDetails: boolean;
+  toggleToolDetails: () => void;
 
   // Usage & Providers
   usageRecords: UsageRecord[];
@@ -105,6 +111,11 @@ export const useAppStore = create<AppState>((set) => ({
   addMessage: (msg) => set((state) => ({ messages: [...state.messages, msg] })),
   setActiveTask: (task) => set({ activeTask: task }),
   setPendingApproval: (approval) => set({ pendingApproval: approval }),
+
+  liveStatus: null,
+  setLiveStatus: (status) => set({ liveStatus: status }),
+  showToolDetails: false,
+  toggleToolDetails: () => set((state) => ({ showToolDetails: !state.showToolDetails })),
 
   usageRecords: [],
   providerSettings: [],

@@ -2,6 +2,7 @@ import json
 import httpx
 from typing import List, Dict, Any, Optional, AsyncIterator
 from backend.providers.interface import BaseProvider
+from backend.providers.errors import raise_for_http_error
 from backend.providers.base import (
     ChatMessage,
     ToolDefinition,
@@ -68,6 +69,16 @@ class OpenAICompatibleProvider(BaseProvider):
             result.append(msg)
         return result
 
+    @staticmethod
+    def _safe_args(raw: Any) -> Dict[str, Any]:
+        if isinstance(raw, dict):
+            return raw
+        try:
+            val = json.loads(raw or "{}")
+            return val if isinstance(val, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
     async def chat_complete(
         self,
         messages: List[ChatMessage],
@@ -99,17 +110,8 @@ class OpenAICompatibleProvider(BaseProvider):
                 headers=headers,
                 json=payload,
             )
-            if response.status_code in (401, 403):
-                raise PermissionError(
-                    f"{self.provider_name} rejected the API key ({response.status_code}): {response.text}"
-                )
-            if response.status_code == 429:
-                retry_header = response.headers.get("retry-after") or response.headers.get("x-ratelimit-reset-requests")
-                raise RuntimeError(
-                    f"{self.provider_name} 429 rate limit / quota exceeded (retry-after: {retry_header}): {response.text}"
-                )
             if response.status_code != 200:
-                raise RuntimeError(f"OpenAI error {response.status_code}: {response.text}")
+                raise_for_http_error(self.provider_name, response.status_code, response.text, response.headers)
             data = response.json()
 
         choice = data["choices"][0]
@@ -120,7 +122,7 @@ class OpenAICompatibleProvider(BaseProvider):
                 tool_calls.append(ToolCallRequest(
                     id=tc["id"],
                     name=tc["function"]["name"],
-                    arguments=json.loads(tc["function"]["arguments"]),
+                    arguments=self._safe_args(tc["function"].get("arguments")),
                 ))
 
         raw_usage = data.get("usage", {})

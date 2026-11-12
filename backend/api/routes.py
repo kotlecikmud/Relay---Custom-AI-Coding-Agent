@@ -1,17 +1,15 @@
-import os
 from pathlib import Path
-from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session as DBSession
 
 from backend.database.models import (
     get_db,
+    SessionLocal,
     Project,
     Session,
     Message,
     Task,
     UsageRecord,
-    ProviderSetting,
 )
 from backend.api.schemas import (
     ProjectCreateRequest,
@@ -23,7 +21,6 @@ from backend.api.schemas import (
     GitCommitRequest,
     GitBranchRequest,
     GitPushRequest,
-    ProviderSettingUpdateRequest,
     WorkspaceDirUpdateRequest,
     ProviderAccountCreateRequest,
     ProviderAccountUpdateRequest,
@@ -45,7 +42,7 @@ from backend.providers.gemini_models import (
     discover_text_models,
     annotate as annotate_gemini_models,
 )
-from backend.database.models import SessionLocal, ProviderAccount
+from backend.database.models import ProviderAccount
 import shutil
 import uuid
 import asyncio
@@ -58,8 +55,21 @@ def list_projects(db: DBSession = Depends(get_db)):
     projects = db.query(Project).order_by(Project.created_at.desc()).all()
     return projects
 
+def _index_project_in_background(project_id: str, path: str) -> None:
+    """Build the persistent repo index right after a project is created/imported so its first session is instant."""
+    from backend.context.repo_index import RepoIndexStore
+    bg_db = SessionLocal()
+    try:
+        RepoIndexStore.refresh_sync(bg_db, project_id, Path(path))
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Background indexing failed for project %s", project_id)
+    finally:
+        bg_db.close()
+
+
 @router.post("/projects")
-def create_project(req: ProjectCreateRequest, db: DBSession = Depends(get_db)):
+def create_project(req: ProjectCreateRequest, background: BackgroundTasks, db: DBSession = Depends(get_db)):
     workspaces_base = workspace_manager.get_workspaces_dir(db)
     creation_type = req.creation_type or ("clone" if req.remote_url else "import" if req.path else "empty")
 
@@ -125,7 +135,29 @@ def create_project(req: ProjectCreateRequest, db: DBSession = Depends(get_db)):
     db.add(proj)
     db.commit()
     db.refresh(proj)
+    background.add_task(_index_project_in_background, proj.id, proj.path)
     return proj
+
+@router.get("/projects/{project_id}/index")
+def get_repo_index(project_id: str, db: DBSession = Depends(get_db)):
+    """Status of the stored repository index (what the agent already knows about this project)."""
+    from backend.context.repo_index import RepoIndexStore
+    if not db.query(Project).filter(Project.id == project_id).first():
+        raise HTTPException(status_code=404, detail="Project not found")
+    return RepoIndexStore.summary(db, project_id)
+
+@router.post("/projects/{project_id}/index/rebuild")
+def rebuild_repo_index(project_id: str, db: DBSession = Depends(get_db)):
+    """Throw the stored index away and rescan from scratch (normally never needed: it refreshes itself)."""
+    from backend.context.repo_index import RepoIndexStore
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    path = Path(proj.path)
+    if not path.is_dir():
+        raise HTTPException(status_code=400, detail=f"Project directory not found: {proj.path}")
+    _, info = RepoIndexStore.refresh_sync(db, project_id, path, force=True)
+    return {**RepoIndexStore.summary(db, project_id), "message": info["message"]}
 
 @router.delete("/projects/{project_id}")
 def delete_project(project_id: str, delete_files: bool = Query(False), db: DBSession = Depends(get_db)):

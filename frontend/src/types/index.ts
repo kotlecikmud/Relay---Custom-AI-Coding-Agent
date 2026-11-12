@@ -31,7 +31,7 @@ export interface ToolCall {
 export interface Message {
   id: string;
   session_id: string;
-  role: 'user' | 'assistant' | 'system' | 'tool';
+  role: 'user' | 'assistant' | 'system' | 'tool' | 'notice'; // 'notice' = local-only status line (e.g. key handoff)
   content: string;
   tool_call_id?: string;
   tool_calls?: ToolCall[];
@@ -95,4 +95,10 @@ export interface ProviderSetting {
   base_url?: string;
   default_model?: string;
   enabled: boolean;
+}
+
+/** Live one-line status shown at the bottom of the chat while the agent works. */
+export interface LiveStatus {
+  phase: 'scanning' | 'thinking' | 'tool' | 'switching' | 'waiting' | string;
+  text: string;
 }

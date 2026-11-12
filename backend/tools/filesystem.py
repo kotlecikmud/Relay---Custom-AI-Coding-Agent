@@ -1,26 +1,25 @@
 import os
+import fnmatch
+import re
 import shutil
 import difflib
 import subprocess
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from backend.security.manager import security_manager
+from backend.tools.ignore_rules import (  # noqa: F401  (IGNORED_DIRECTORIES re-exported)
+    IGNORED_DIRECTORIES,
+    GitignoreMatcher,
+    classify_file,
+    is_ignored_directory,
+    is_ignored_filename,
+    looks_binary,
+    MAX_SOURCE_FILE_BYTES,
+)
 
-IGNORED_DIRECTORIES = {
-    ".git",
-    "node_modules",
-    "venv",
-    ".venv",
-    "__pycache__",
-    "dist",
-    "build",
-    ".next",
-    ".turbo",
-    "coverage",
-    ".pytest_cache",
-    ".ruff_cache",
-    "DPC",  # Strict isolation
-}
+MAX_LIST_ENTRIES = 300      # list_dir never returns more entries than this
+MAX_READ_BYTES = 2_000_000  # files bigger than this are only readable by line range
+
 
 class FilesystemTools:
     def __init__(self, workspace_path: Path):
@@ -29,68 +28,124 @@ class FilesystemTools:
     def _resolve(self, path: str | Path) -> Path:
         return security_manager.validate_workspace_path(self.workspace_path, path)
 
-    def list_dir(self, subpath: str = ".", max_depth: int = 3) -> Dict[str, Any]:
+    def list_dir(self, subpath: str = ".", max_depth: int = 3, max_entries: int = MAX_LIST_ENTRIES) -> Dict[str, Any]:
         target = self._resolve(subpath)
         if not target.exists():
             raise FileNotFoundError(f"Directory not found: {subpath}")
         if not target.is_dir():
             raise NotADirectoryError(f"Path is not a directory: {subpath}")
 
+        budget = {"left": max_entries, "omitted": 0}
+
         def build_tree(current_path: Path, current_depth: int):
             if current_depth > max_depth:
                 return []
             items = []
             try:
-                for entry in sorted(os.scandir(current_path), key=lambda e: (not e.is_dir(), e.name.lower())):
-                    if entry.name in IGNORED_DIRECTORIES or entry.name.startswith(".git"):
-                        continue
-                    rel_p = str(Path(entry.path).relative_to(self.workspace_path))
-                    if entry.is_dir(follow_symlinks=False):
-                        items.append({
-                            "name": entry.name,
-                            "path": rel_p,
-                            "type": "directory",
-                            "children": build_tree(Path(entry.path), current_depth + 1),
-                        })
-                    else:
-                        items.append({
-                            "name": entry.name,
-                            "path": rel_p,
-                            "type": "file",
-                            "size": entry.stat().st_size,
-                        })
+                entries = sorted(os.scandir(current_path), key=lambda e: (not e.is_dir(), e.name.lower()))
             except PermissionError:
-                pass
+                return items
+            for entry in entries:
+                is_dir = entry.is_dir(follow_symlinks=False)
+                if is_dir and is_ignored_directory(entry.name, current_path):
+                    continue
+                if not is_dir and is_ignored_filename(entry.name):
+                    continue
+                if budget["left"] <= 0:
+                    budget["omitted"] += 1
+                    continue
+                budget["left"] -= 1
+                rel_p = str(Path(entry.path).relative_to(self.workspace_path))
+                if is_dir:
+                    items.append({
+                        "name": entry.name,
+                        "path": rel_p,
+                        "type": "directory",
+                        "children": build_tree(Path(entry.path), current_depth + 1),
+                    })
+                else:
+                    try:
+                        size = entry.stat().st_size
+                    except OSError:
+                        size = 0
+                    items.append({"name": entry.name, "path": rel_p, "type": "file", "size": size})
             return items
 
-        return {
+        result: Dict[str, Any] = {
             "root": str(target.relative_to(self.workspace_path)),
             "tree": build_tree(target, 1),
         }
+        if budget["omitted"]:
+            result["truncated"] = True
+            result["omitted_entries"] = budget["omitted"]
+            result["note"] = (
+                f"Listing capped at {max_entries} entries ({budget['omitted']} omitted). "
+                "List a narrower subpath, or use find_files / search_files."
+            )
+        return result
 
-    def read_file(self, filepath: str, max_lines: int = 1000) -> Dict[str, Any]:
+    def read_file(self, filepath: str, max_lines: int = 1000, start_line: int = 1) -> Dict[str, Any]:
+        """Read `max_lines` lines starting at 1-based `start_line` (streamed; safe on big files)."""
         target = self._resolve(filepath)
         if not target.exists():
             raise FileNotFoundError(f"File not found: {filepath}")
         if not target.is_file():
             raise IsADirectoryError(f"Path is a directory, not a file: {filepath}")
+        if looks_binary(target):
+            raise ValueError(f"{filepath} looks like a binary file; refusing to read it as text.")
 
+        start_line = max(1, int(start_line or 1))
+        max_lines = max(1, int(max_lines or 1000))
+        picked: List[str] = []
+        total = 0
         with open(target, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
+            for total, line in enumerate(f, start=1):
+                if total >= start_line and len(picked) < max_lines:
+                    picked.append(line)
 
-        truncated = False
-        if len(lines) > max_lines:
-            content = "".join(lines[:max_lines])
-            truncated = True
-        else:
-            content = "".join(lines)
-
+        end_line = start_line + len(picked) - 1 if picked else start_line - 1
         return {
             "path": str(target.relative_to(self.workspace_path)),
-            "total_lines": len(lines),
-            "content": content,
-            "truncated": truncated,
+            "total_lines": total,
+            "start_line": start_line,
+            "end_line": end_line,
+            "content": "".join(picked),
+            "truncated": end_line < total or start_line > 1,
         }
+
+    def find_files(self, pattern: str, subpath: str = ".", max_results: int = 100) -> Dict[str, Any]:
+        """
+        Find files by name. `pattern` is a glob ('*.py', 'test_*.py', 'src/**/auth*') or a plain
+        case-insensitive substring of the relative path ('auth', 'routes').
+        Skips virtualenvs, VCS/dependency/build folders, lockfiles and binaries.
+        """
+        target = self._resolve(subpath)
+        if not target.is_dir():
+            raise NotADirectoryError(f"Path is not a directory: {subpath}")
+        gitignore = GitignoreMatcher.from_workspace(self.workspace_path)
+        has_glob = any(ch in pattern for ch in "*?[")
+        needle = pattern.lower()
+        results: List[str] = []
+        scanned = 0
+        for root, dirs, files in os.walk(target):
+            root_p = Path(root)
+            dirs[:] = sorted(
+                d for d in dirs
+                if not is_ignored_directory(d, root_p)
+                and not gitignore.ignores(str((root_p / d).relative_to(self.workspace_path)), True)
+            )
+            for name in sorted(files):
+                if is_ignored_filename(name):
+                    continue
+                scanned += 1
+                rel = str((root_p / name).relative_to(self.workspace_path)).replace(os.sep, "/")
+                hit = (fnmatch.fnmatch(rel.lower(), pattern.lower()) or fnmatch.fnmatch(name.lower(), pattern.lower())) \
+                    if has_glob else needle in rel.lower()
+                if hit and not gitignore.ignores(rel, False):
+                    results.append(rel)
+                    if len(results) >= max_results:
+                        return {"pattern": pattern, "files": results, "truncated": True, "scanned": scanned}
+        return {"pattern": pattern, "files": results, "truncated": False, "scanned": scanned}
 
     def write_file(self, filepath: str, content: str) -> Dict[str, Any]:
         target = self._resolve(filepath)
@@ -169,70 +224,104 @@ class FilesystemTools:
         target.mkdir(parents=True, exist_ok=True)
         return {"path": str(target.relative_to(self.workspace_path)), "status": "created"}
 
-    def search_files(self, pattern: str, subpath: str = ".", is_regex: bool = False, max_results: int = 50) -> Dict[str, Any]:
+    @staticmethod
+    def _looks_like_regex(pattern: str) -> bool:
+        return bool(re.search(r"\||\\|\.\*|\.\+|^\^|\$$|\[[^\]]+\]|\(\?", pattern))
+
+    def search_files(self, pattern: str, subpath: str = ".", is_regex: Optional[bool] = None, max_results: int = 60) -> Dict[str, Any]:
         """
-        Uses ripgrep (rg) if available, otherwise falls back to Python-based search.
+        Case-insensitive text search. `is_regex=None` auto-detects: patterns such as 'a|b' or 'foo.*bar' are treated as
+        regex, anything else as literal text. Uses ripgrep when available.
+        Returns matches (max 5 per file so one noisy file cannot hide the rest) plus a per-file overview.
         """
         target = self._resolve(subpath)
-        results = []
+        use_regex = self._looks_like_regex(pattern) if is_regex is None else bool(is_regex)
+        note = None
+        if use_regex:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                use_regex, note = False, f"Invalid regex ({exc}); searched for the text literally instead."
+        results: List[Dict[str, Any]] = []
+        engine = "python"
 
-        # Try ripgrep
         try:
-            cmd = ["rg", "--json", "-m", str(max_results)]
-            if not is_regex:
+            cmd = ["rg", "--json", "-i", "-m", "5"]
+            if not use_regex:
                 cmd.append("-F")
-            # Ignore patterns
-            for ig in IGNORED_DIRECTORIES:
-                cmd.extend(["-g", f"!{ig}/*"])
-            cmd.extend([pattern, str(target)])
-            
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
-            if proc.returncode in [0, 1]:
+            for ig in sorted(IGNORED_DIRECTORIES):
+                cmd.extend(["-g", f"!**/{ig}/**"])
+            cmd.extend(["-g", "!**/*.min.js", "-g", "!**/*.map", "-g", "!**/*.lock",
+                        "-g", "!**/package-lock.json", "--max-columns", "300", "--max-filesize", "1M"])
+            cmd.extend(["-e", pattern, str(target)])
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+            if proc.returncode in (0, 1):
                 import json
+                engine = "ripgrep"
                 for line in proc.stdout.splitlines():
                     try:
                         data = json.loads(line)
-                        if data.get("type") == "match":
-                            m = data["data"]
-                            file_p = str(Path(m["path"]["text"]).relative_to(self.workspace_path))
-                            line_num = m["line_number"]
-                            submatches = [s["match"]["text"] for s in m["submatches"]]
-                            line_text = m["lines"]["text"].strip()
-                            results.append({
-                                "file": file_p,
-                                "line": line_num,
-                                "text": line_text,
-                                "matches": submatches,
-                            })
-                            if len(results) >= max_results:
-                                break
+                        if data.get("type") != "match":
+                            continue
+                        m = data["data"]
+                        results.append({
+                            "file": str(Path(m["path"]["text"]).relative_to(self.workspace_path)),
+                            "line": m["line_number"],
+                            "text": m["lines"]["text"].strip()[:300],
+                        })
+                        if len(results) >= max_results:
+                            break
                     except Exception:
                         continue
-                return {"pattern": pattern, "results": results, "engine": "ripgrep"}
         except Exception:
-            pass
+            engine = "python"
 
-        # Python fallback search
-        import re
-        flags = 0 if is_regex else re.IGNORECASE
-        compiled = re.compile(pattern if is_regex else re.escape(pattern), flags)
+        if engine == "python":
+            compiled = re.compile(pattern if use_regex else re.escape(pattern), re.IGNORECASE)
+            done = False
+            for root, dirs, files in os.walk(target):
+                dirs[:] = [d for d in dirs if not is_ignored_directory(d, Path(root))]
+                for file in files:
+                    if classify_file(file) is None:
+                        continue
+                    fpath = Path(root) / file
+                    try:
+                        if fpath.stat().st_size > MAX_SOURCE_FILE_BYTES:
+                            continue
+                        per_file = 0
+                        with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                            for idx, line in enumerate(f, start=1):
+                                if compiled.search(line):
+                                    results.append({"file": str(fpath.relative_to(self.workspace_path)), "line": idx, "text": line.strip()[:300]})
+                                    per_file += 1
+                                    if len(results) >= max_results:
+                                        done = True
+                                    if per_file >= 5 or done:
+                                        break
+                    except Exception:
+                        continue
+                    if done:
+                        break
+                if done:
+                    break
 
-        for root, dirs, files in os.walk(target):
-            dirs[:] = [d for d in dirs if d not in IGNORED_DIRECTORIES]
-            for file in files:
-                fpath = Path(root) / file
-                try:
-                    with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                        for idx, line in enumerate(f, start=1):
-                            if compiled.search(line):
-                                results.append({
-                                    "file": str(fpath.relative_to(self.workspace_path)),
-                                    "line": idx,
-                                    "text": line.strip(),
-                                })
-                                if len(results) >= max_results:
-                                    return {"pattern": pattern, "results": results, "engine": "python"}
-                except Exception:
-                    continue
-
-        return {"pattern": pattern, "results": results, "engine": "python"}
+        overview: Dict[str, int] = {}
+        for r in results:
+            overview[r["file"]] = overview.get(r["file"], 0) + 1
+        out: Dict[str, Any] = {
+            "pattern": pattern,
+            "mode": "regex" if use_regex else "literal",
+            "case_sensitive": False,
+            "results": results,
+            "files_with_matches": [{"file": f, "matches_shown": n} for f, n in sorted(overview.items(), key=lambda kv: -kv[1])],
+            "truncated": len(results) >= max_results,
+            "engine": engine,
+        }
+        if note:
+            out["note"] = note
+        if not results:
+            out["hint"] = (
+                "No matches. Matching is case-insensitive. Try ONE shorter or different term (an identifier, a UI string, "
+                "a Polish/English synonym), or use find_files to locate files by name. Do not repeat the same query."
+            )
+        return out

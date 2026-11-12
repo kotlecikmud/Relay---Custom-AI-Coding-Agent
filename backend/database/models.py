@@ -1,6 +1,5 @@
 from datetime import datetime, timezone
 import uuid
-from typing import Any
 from sqlalchemy import (
     Column,
     String,
@@ -43,6 +42,7 @@ class Project(Base):
 
     sessions = relationship("Session", back_populates="project", cascade="all, delete-orphan")
     memories = relationship("ProjectMemory", back_populates="project", cascade="all, delete-orphan")
+    repo_index = relationship("RepoIndex", back_populates="project", cascade="all, delete-orphan", uselist=False)
 
 
 class Session(Base):
@@ -91,7 +91,7 @@ class Task(Base):
     provider = Column(String(50), default="mock")
     model = Column(String(100), default="mock-model")
     iteration = Column(Integer, default=0)
-    max_iterations = Column(Integer, default=25)
+    max_iterations = Column(Integer, default=60)
     plan_summary = Column(Text, nullable=True)
     result_summary = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
@@ -185,6 +185,28 @@ class ProjectMemory(Base):
     updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
 
     project = relationship("Project", back_populates="memories")
+
+
+class RepoIndex(Base):
+    """
+    Persistent "environment understanding" of a project's workspace (file map + symbols).
+    One row per project, kept in the database (never written into the user's repository), refreshed
+    incrementally so new sessions and restarts do not have to rescan.
+    """
+    __tablename__ = "repo_indexes"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    project_id = Column(String, ForeignKey("projects.id"), unique=True, nullable=False)
+    workspace_path = Column(String(1024), nullable=False)   # index is only valid for the path it was built from
+    version = Column(Integer, nullable=False, default=1)    # bump when the stored format changes
+    file_count = Column(Integer, default=0)
+    folder_count = Column(Integer, default=0)
+    data = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now)       # last time file content changed
+    last_checked_at = Column(DateTime(timezone=True), default=get_utc_now)  # last time it was verified against disk
+
+    project = relationship("Project", back_populates="repo_index")
 
 
 class ProviderSetting(Base):

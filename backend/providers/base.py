@@ -12,6 +12,9 @@ class ToolCallRequest(BaseModel):
     arguments: Dict[str, Any]
     # Opaque provider-specific token that must be echoed back (Gemini "thoughtSignature")
     thought_signature: Optional[str] = None
+    # Which provider generated this call. Lets a *different* provider decide whether the call can be
+    # replayed natively after a handoff (e.g. Gemini needs its own thought signatures).
+    origin_provider: Optional[str] = None
 
 class ChatMessage(BaseModel):
     role: str # system, user, assistant, tool

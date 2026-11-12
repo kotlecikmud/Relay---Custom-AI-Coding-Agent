@@ -3,6 +3,14 @@ import uuid
 import httpx
 from typing import List, Dict, Any, Optional, AsyncIterator
 from backend.providers.interface import BaseProvider
+from backend.providers.errors import (
+    ProviderModelError,
+    ProviderQuotaError,
+    ProviderRateLimitError,
+    ProviderTransientError,
+    parse_retry_seconds,
+    retry_after_from_headers,
+)
 from backend.providers.base import (
     ChatMessage,
     ToolDefinition,
@@ -19,7 +27,7 @@ from backend.providers.gemini_models import (  # noqa: F401  (re-exported for ot
 )
 
 
-class GeminiModelNotFoundError(RuntimeError):
+class GeminiModelNotFoundError(ProviderModelError):
     """The requested model does not exist or is not available to this key."""
 
 
@@ -67,8 +75,39 @@ class GeminiProvider(BaseProvider):
             declarations.append(decl)
         return [{"function_declarations": declarations}]
 
+    @staticmethod
+    def _flatten_foreign_tool_calls(messages: List[ChatMessage]) -> List[ChatMessage]:
+        """
+        After a handoff from another provider, earlier tool calls carry no Gemini thoughtSignature and
+        Gemini 3 rejects such functionCall parts. Replay those calls and their results as plain text;
+        calls Gemini produced itself stay native.
+        """
+        foreign = {
+            tc.id: tc for m in messages if m.tool_calls for tc in m.tool_calls
+            if tc.origin_provider not in (None, "gemini") and not tc.thought_signature
+        }
+        if not foreign:
+            return messages
+        out: List[ChatMessage] = []
+        for m in messages:
+            if m.role == "assistant" and m.tool_calls:
+                native = [tc for tc in m.tool_calls if tc.id not in foreign]
+                notes = [
+                    f"[Earlier action by another model] {tc.name}({json.dumps(tc.arguments)[:1500]})"
+                    for tc in m.tool_calls if tc.id in foreign
+                ]
+                text = "\n".join(x for x in [m.content, *notes] if x)
+                out.append(ChatMessage(role="assistant", content=text, tool_calls=native or None))
+            elif m.role == "tool" and m.tool_call_id in foreign:
+                name = foreign[m.tool_call_id].name
+                out.append(ChatMessage(role="user", content=f"[Result of {name}]\n{(m.content or '')[:6000]}"))
+            else:
+                out.append(m)
+        return out
+
     def _build_contents(self, messages: List[ChatMessage]):
         """Convert internal messages to Gemini `systemInstruction` + `contents`."""
+        messages = self._flatten_foreign_tool_calls(messages)
         # Gemini matches function results by function NAME, not by call id
         id_to_name = {tc.id: tc.name for m in messages if m.tool_calls for tc in m.tool_calls}
         system_texts = [m.content for m in messages if m.role == "system" and m.content]
@@ -160,10 +199,17 @@ class GeminiProvider(BaseProvider):
                 )
             if status == 429:
                 retry_header = response.headers.get("retry-after")
-                raise RuntimeError(
+                retry = retry_after_from_headers(response.headers) or parse_retry_seconds(response.text)
+                # "limit: 0" / per-day style bodies mean the key is out of quota, not just throttled.
+                is_quota = "limit: 0" in response.text or "PerDay" in response.text or "per day" in response.text.lower()
+                cls = ProviderQuotaError if is_quota else ProviderRateLimitError
+                raise cls(
                     f"Gemini 429 quota exhausted / rate limit for model '{model_name}' "
-                    f"(retry-after: {retry_header}): {response.text}"
+                    f"(retry-after: {retry_header}): {response.text}",
+                    retry_after=retry,
                 )
+            if status in (500, 502, 503, 504):
+                raise ProviderTransientError(f"Gemini error {status} (model '{model_name}'): {msg}")
             raise RuntimeError(f"Gemini error {status} (model '{model_name}'): {msg}")
 
         data = response.json()

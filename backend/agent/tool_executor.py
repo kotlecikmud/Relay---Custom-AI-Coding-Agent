@@ -1,5 +1,6 @@
+import asyncio
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, Any
 from backend.providers.base import ToolDefinition
 from backend.tools.filesystem import FilesystemTools
 from backend.tools.terminal import TerminalRunner, shell_description
@@ -19,12 +20,13 @@ TOOL_DEFINITIONS = [
     ),
     ToolDefinition(
         name="read_file",
-        description="Read file content from workspace.",
+        description="Read a file (or a line range of it) from the workspace. Large files are returned in sections; use start_line/max_lines.",
         parameters={
             "type": "object",
             "properties": {
                 "filepath": {"type": "string", "description": "Relative file path to read"},
-                "max_lines": {"type": "integer", "description": "Maximum lines to read (defaults to 1000)"},
+                "start_line": {"type": "integer", "description": "1-based first line to read (defaults to 1). Use with max_lines to read a section of a large file."},
+                "max_lines": {"type": "integer", "description": "Maximum lines to read (defaults to 400)"},
             },
             "required": ["filepath"],
         },
@@ -73,7 +75,22 @@ TOOL_DEFINITIONS = [
             "properties": {
                 "pattern": {"type": "string", "description": "Text or regex pattern to search"},
                 "subpath": {"type": "string", "description": "Subdirectory to search (defaults to '.')"},
-                "is_regex": {"type": "boolean", "description": "Whether pattern is regex (defaults to false)"},
+                "is_regex": {"type": "boolean", "description": "Optional. Auto-detected by default: 'a|b' or 'foo.*bar' work as regex, plain text is literal. Search is case-insensitive."},
+            },
+            "required": ["pattern"],
+        },
+    ),
+    ToolDefinition(
+        name="find_files",
+        description=(
+            "Find files by name. 'pattern' is a glob ('*.py', 'test_*auth*') or a case-insensitive substring of the path ('routes'). "
+            "Skips virtualenvs, .git, node_modules, build output, lockfiles and binaries. Use this instead of list_dir in big repos."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "description": "Glob or path substring"},
+                "subpath": {"type": "string", "description": "Subdirectory to search (defaults to '.')"},
             },
             "required": ["pattern"],
         },
@@ -126,6 +143,38 @@ TOOL_DEFINITIONS = [
     ),
 ]
 
+def describe_tool_call(name: str, args: Dict[str, Any]) -> str:
+    """One short, human line for a tool call, e.g. 'Reading backend/api/routes.py'. Used for the compact chat progress."""
+    args = args or {}
+
+    def clip(text: Any, n: int = 60) -> str:
+        text = str(text or "").replace("\n", " ").strip()
+        return text if len(text) <= n else text[: n - 1] + "…"
+
+    path = clip(args.get("filepath") or args.get("subpath") or ".", 70)
+    if name == "list_dir":
+        return f"Listing {path}"
+    if name == "read_file":
+        start = args.get("start_line")
+        return f"Reading {path}" + (f" (from line {start})" if start and int(start) > 1 else "")
+    if name == "write_file":
+        return f"Writing {path}"
+    if name == "edit_file":
+        return f"Editing {path}"
+    if name == "delete_file":
+        return f"Deleting {path}"
+    if name == "search_files":
+        return f"Searching for \"{clip(args.get('pattern'), 40)}\""
+    if name == "find_files":
+        return f"Finding files matching \"{clip(args.get('pattern'), 40)}\""
+    if name == "run_terminal":
+        return f"Running {clip(args.get('command'), 60)}"
+    if name.startswith("git_"):
+        return {"git_status": "Checking git status", "git_diff": "Reading git diff",
+                "git_commit": "Committing changes", "git_init": "Initialising git"}.get(name, f"Running {name}")
+    return f"Running {name}"
+
+
 class ToolExecutor:
     def __init__(self, workspace_path: Path):
         self.workspace_path = Path(workspace_path).resolve()
@@ -147,10 +196,23 @@ class ToolExecutor:
         return False
 
     async def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """File/search/git work is blocking (subprocess, disk walks): run it in a worker thread so a slow search on a
+        big repo can never freeze the server, the event stream or the UI."""
+        if tool_name == "run_terminal":
+            return await self.terminal.run_command(command=args["command"], timeout=args.get("timeout", 60))
+        return await asyncio.to_thread(self._execute_blocking, tool_name, args)
+
+    def _execute_blocking(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if tool_name == "list_dir":
             return self.fs.list_dir(subpath=args.get("subpath", "."), max_depth=args.get("max_depth", 3))
         elif tool_name == "read_file":
-            return self.fs.read_file(filepath=args["filepath"], max_lines=args.get("max_lines", 1000))
+            return self.fs.read_file(
+                filepath=args["filepath"],
+                max_lines=args.get("max_lines") or 400,
+                start_line=args.get("start_line") or 1,
+            )
+        elif tool_name == "find_files":
+            return self.fs.find_files(pattern=args["pattern"], subpath=args.get("subpath", "."))
         elif tool_name == "write_file":
             return self.fs.write_file(filepath=args["filepath"], content=args["content"])
         elif tool_name == "edit_file":
@@ -165,10 +227,8 @@ class ToolExecutor:
             return self.fs.search_files(
                 pattern=args["pattern"],
                 subpath=args.get("subpath", "."),
-                is_regex=args.get("is_regex", False),
+                is_regex=args.get("is_regex"),
             )
-        elif tool_name == "run_terminal":
-            return await self.terminal.run_command(command=args["command"], timeout=args.get("timeout", 60))
         elif tool_name == "git_init":
             return GitManager.init_repo(self.workspace_path)
         elif tool_name == "git_status":

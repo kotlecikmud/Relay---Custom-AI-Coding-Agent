@@ -2,6 +2,7 @@ import json
 import httpx
 from typing import List, Dict, Any, Optional, AsyncIterator
 from backend.providers.interface import BaseProvider
+from backend.providers.errors import raise_for_http_error
 from backend.providers.base import (
     ChatMessage,
     ToolDefinition,
@@ -55,16 +56,17 @@ class AnthropicProvider(BaseProvider):
             if m.role == "system":
                 continue
             if m.role == "tool":
-                claude_messages.append({
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": m.tool_call_id or "call_unknown",
-                            "content": m.content,
-                        }
-                    ],
-                })
+                block = {
+                    "type": "tool_result",
+                    "tool_use_id": m.tool_call_id or "call_unknown",
+                    "content": m.content or "(no output)",
+                }
+                prev = claude_messages[-1] if claude_messages else None
+                if prev and prev["role"] == "user" and isinstance(prev["content"], list) \
+                        and prev["content"] and prev["content"][0].get("type") == "tool_result":
+                    prev["content"].append(block)  # parallel tool results share one user turn
+                else:
+                    claude_messages.append({"role": "user", "content": [block]})
             elif m.role == "assistant" and m.tool_calls:
                 content_blocks: List[Dict[str, Any]] = []
                 if m.content:
@@ -78,6 +80,8 @@ class AnthropicProvider(BaseProvider):
                     })
                 claude_messages.append({"role": "assistant", "content": content_blocks})
             else:
+                if not (m.content or "").strip():
+                    continue  # Anthropic rejects empty text blocks
                 claude_messages.append({"role": m.role, "content": m.content})
 
         headers = {
@@ -103,14 +107,8 @@ class AnthropicProvider(BaseProvider):
                 headers=headers,
                 json=payload,
             )
-            if response.status_code in (401, 403):
-                raise PermissionError(f"Anthropic rejected the API key ({response.status_code}): {response.text}")
-            if response.status_code == 429:
-                # Quota or rate limit error
-                retry_header = response.headers.get("retry-after") or response.headers.get("x-ratelimit-reset")
-                raise RuntimeError(f"Anthropic 429 rate limit / quota exceeded (retry-after: {retry_header}): {response.text}")
             if response.status_code != 200:
-                raise RuntimeError(f"Anthropic error {response.status_code}: {response.text}")
+                raise_for_http_error("Anthropic", response.status_code, response.text, response.headers)
             data = response.json()
 
         text_content = ""
