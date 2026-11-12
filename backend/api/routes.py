@@ -465,6 +465,13 @@ def get_fallback_queue(db: DBSession = Depends(get_db)):
     accounts = fallback_queue_manager.get_accounts(db)
     result = []
     for acc in accounts:
+        usage_records = db.query(UsageRecord).filter(UsageRecord.provider == acc.provider_name).all()
+        total_tokens = sum((u.prompt_tokens or 0) + (u.completion_tokens or 0) for u in usage_records)
+        quota_limit = 100000
+        quota_used_percent = min(100, int((total_tokens / quota_limit) * 100))
+        if total_tokens > 0 and quota_used_percent == 0:
+            quota_used_percent = 1
+
         result.append({
             "id": acc.id,
             "provider_name": acc.provider_name,
@@ -477,6 +484,8 @@ def get_fallback_queue(db: DBSession = Depends(get_db)):
             "status": acc.status,
             "rate_limit_reason": acc.rate_limit_reason,
             "reset_at": acc.reset_at.isoformat() if acc.reset_at else None,
+            "tokens_used": total_tokens,
+            "quota_used_percent": quota_used_percent,
         })
     return result
 

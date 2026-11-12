@@ -21,11 +21,13 @@ interface AppState {
   // Active Workspace Files & Editor
   openFiles: { path: string; content: string; originalContent?: string; isDirty?: boolean }[];
   activeFilePath: string | null;
+  viewMode: 'editor' | 'diff' | 'modified_parts';
   fileTree: FileItem[];
   setFileTree: (tree: FileItem[]) => void;
-  openFile: (path: string, content: string) => void;
+  openFile: (path: string, content: string, mode?: 'editor' | 'diff' | 'modified_parts', originalContent?: string) => void;
   closeFile: (path: string) => void;
   setActiveFilePath: (path: string) => void;
+  setViewMode: (mode: 'editor' | 'diff' | 'modified_parts') => void;
   updateFileContent: (path: string, content: string) => void;
 
   // Git State
@@ -72,18 +74,26 @@ export const useAppStore = create<AppState>((set) => ({
 
   openFiles: [],
   activeFilePath: null,
+  viewMode: 'editor',
   fileTree: [],
   setFileTree: (tree) => set({ fileTree: tree }),
-  openFile: (path, content) =>
+  setViewMode: (mode) => set({ viewMode: mode }),
+  openFile: (path, content, mode, originalContent) =>
     set((state) => {
       const exists = state.openFiles.some((f) => f.path === path);
+      const orig = originalContent !== undefined ? originalContent : content;
       if (!exists) {
         return {
-          openFiles: [...state.openFiles, { path, content, originalContent: content, isDirty: false }],
+          openFiles: [...state.openFiles, { path, content, originalContent: orig, isDirty: false }],
           activeFilePath: path,
+          ...(mode ? { viewMode: mode } : {}),
         };
       }
-      return { activeFilePath: path };
+      return { 
+        activeFilePath: path,
+        ...(mode ? { viewMode: mode } : {}),
+        openFiles: state.openFiles.map(f => f.path === path ? { ...f, content, ...(originalContent !== undefined ? { originalContent } : {}) } : f)
+      };
     }),
   closeFile: (path) =>
     set((state) => {

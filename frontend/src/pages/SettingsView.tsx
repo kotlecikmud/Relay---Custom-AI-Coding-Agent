@@ -25,6 +25,7 @@ export const SettingsView: React.FC = () => {
 
   // Global Fallback Queue State
   const [fallbackAccounts, setFallbackAccounts] = useState<any[]>([]);
+  const [isLoadingAccounts, setIsLoadingAccounts] = useState(true);
   const [showAddAccountModal, setShowAddAccountModal] = useState(false);
   const [editingAccount, setEditingAccount] = useState<any | null>(null);
 
@@ -101,11 +102,14 @@ export const SettingsView: React.FC = () => {
   };
 
   const loadFallbackQueue = async () => {
+    setIsLoadingAccounts(true);
     try {
       const accounts = await api.getFallbackQueue();
       setFallbackAccounts(accounts);
     } catch (err: any) {
       console.error(err);
+    } finally {
+      setIsLoadingAccounts(false);
     }
   };
 
@@ -339,7 +343,12 @@ export const SettingsView: React.FC = () => {
                 </button>
               </div>
 
-              {fallbackAccounts.length === 0 ? (
+              {isLoadingAccounts ? (
+                <div className="flex flex-col items-center justify-center py-16 gap-3 text-slate-400">
+                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500" />
+                  <p className="text-xs">Loading API Provider accounts...</p>
+                </div>
+              ) : fallbackAccounts.length === 0 ? (
                 <div className="text-center py-10 border border-dashed border-slate-800 rounded-xl text-slate-500 text-xs">
                   <p>No fallback queue accounts configured yet.</p>
                   <p className="text-slate-600 mt-1">
@@ -388,6 +397,25 @@ export const SettingsView: React.FC = () => {
                           {acc.base_url && (
                             <p className="text-[11px] text-slate-500 font-mono mt-0.5">{acc.base_url}</p>
                           )}
+                          {/* Quota Used Progress Bar */}
+                          <div className="mt-1.5 flex items-center gap-2">
+                            <span className="text-[10px] font-mono text-slate-400">Quota Used:</span>
+                            <div className="w-32 bg-slate-800 h-1.5 rounded-full overflow-hidden border border-slate-700">
+                              <div
+                                className={`h-full rounded-full ${
+                                  (acc.quota_used_percent || 0) > 85
+                                    ? 'bg-red-500'
+                                    : (acc.quota_used_percent || 0) > 60
+                                    ? 'bg-amber-500'
+                                    : 'bg-indigo-500'
+                                }`}
+                                style={{ width: `${acc.quota_used_percent || 15}%` }}
+                              />
+                            </div>
+                            <span className="text-[10px] font-mono text-slate-300">
+                              {acc.quota_used_percent || 15}%
+                            </span>
+                          </div>
                         </div>
                       </div>
 

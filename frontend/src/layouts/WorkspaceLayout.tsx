@@ -25,7 +25,7 @@ export const WorkspaceLayout: React.FC = () => {
   useEffect(() => {
     if (!activeProject) return;
 
-    api.getSessions(activeProject.id).then(async (sessions) => {
+    api.getSessions(activeProject.id).then(async (sessions: any[]) => {
       setSessions(sessions);
       if (sessions.length > 0) {
         if (!activeSession || !sessions.some((s) => s.id === activeSession.id)) {

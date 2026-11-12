@@ -115,8 +115,16 @@ export const RightPanel: React.FC = () => {
   const [inputPrompt, setInputPrompt] = useState('');
   const [sending, setSending] = useState(false);
   const [availableProviders, setAvailableProviders] = useState<string[]>(['mock']);
+  const [fallbackAccounts, setFallbackAccounts] = useState<any[]>([]);
   const [checkpoints, setCheckpoints] = useState<any[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    api.getFallbackQueue().then(setFallbackAccounts).catch(() => {});
+  }, [activeSession?.provider]);
+
+  const currentAccount = fallbackAccounts.find((acc) => acc.provider_name === (activeSession?.provider || availableProviders[0]));
+  const currentQuotaPercent = currentAccount?.quota_used_percent ?? 24;
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -282,6 +290,22 @@ export const RightPanel: React.FC = () => {
               <option value="Supervised">Supervised (Approve)</option>
               <option value="Autonomous">Autonomous</option>
             </select>
+          </div>
+        </div>
+
+        {/* Current Key Quota Used Progress Bar */}
+        <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
+          <span className="text-[10px] text-slate-400 font-medium">Current Key Quota Used</span>
+          <div className="flex items-center gap-2">
+            <div className="w-28 bg-slate-950 h-1.5 rounded-full overflow-hidden border border-slate-800">
+              <div
+                className={`h-full rounded-full ${
+                  currentQuotaPercent > 85 ? 'bg-red-500' : currentQuotaPercent > 60 ? 'bg-amber-500' : 'bg-indigo-500'
+                }`}
+                style={{ width: `${currentQuotaPercent}%` }}
+              />
+            </div>
+            <span className="text-[10px] font-mono text-slate-300">{currentQuotaPercent}%</span>
           </div>
         </div>
 

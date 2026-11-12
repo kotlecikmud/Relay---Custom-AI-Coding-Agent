@@ -13,9 +13,10 @@ export const CenterWorkspace: React.FC = () => {
     closeFile,
     setActiveFilePath,
     updateFileContent,
+    viewMode,
+    setViewMode,
   } = useAppStore();
 
-  const [viewMode, setViewMode] = React.useState<'editor' | 'diff'>('editor');
   const activeFile = openFiles.find((f) => f.path === activeFilePath);
 
   const handleSave = async () => {
@@ -92,15 +93,37 @@ export const CenterWorkspace: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => setViewMode(viewMode === 'diff' ? 'editor' : 'diff')}
-            className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded transition-colors ${
-              viewMode === 'diff' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <GitCompare className="w-3.5 h-3.5" />
-            <span>{viewMode === 'diff' ? 'Editor' : 'Diff'}</span>
-          </button>
+          {activeFile && (
+            <div className="flex items-center bg-slate-900 rounded p-0.5 border border-slate-800 text-xs">
+              <button
+                onClick={() => setViewMode('editor')}
+                className={`px-2.5 py-1 rounded transition-colors flex items-center gap-1 ${
+                  viewMode === 'editor' ? 'bg-indigo-600 text-white font-medium' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Code className="w-3.5 h-3.5" />
+                <span>Editor</span>
+              </button>
+              <button
+                onClick={() => setViewMode('diff')}
+                className={`px-2.5 py-1 rounded transition-colors flex items-center gap-1 ${
+                  viewMode === 'diff' ? 'bg-indigo-600 text-white font-medium' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <GitCompare className="w-3.5 h-3.5" />
+                <span>Full Diff</span>
+              </button>
+              <button
+                onClick={() => setViewMode('modified_parts')}
+                className={`px-2.5 py-1 rounded transition-colors flex items-center gap-1 ${
+                  viewMode === 'modified_parts' ? 'bg-indigo-600 text-white font-medium' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <GitCompare className="w-3.5 h-3.5" />
+                <span>Modified Parts</span>
+              </button>
+            </div>
+          )}
 
           {activeFile && viewMode === 'editor' && (
             <button
@@ -127,6 +150,28 @@ export const CenterWorkspace: React.FC = () => {
               modified={activeFile.content}
               options={{
                 renderSideBySide: true,
+                readOnly: true,
+                minimap: { enabled: false },
+                fontSize: 13,
+                fontFamily: 'JetBrains Mono, Fira Code, monospace',
+                automaticLayout: true,
+              }}
+            />
+          ) : (
+            <div className="h-full w-full overflow-auto font-mono text-xs bg-slate-950">
+              {renderDiffLines(gitDiff)}
+            </div>
+          )
+        ) : viewMode === 'modified_parts' ? (
+          activeFile ? (
+            <DiffEditor
+              height="100%"
+              language={getLanguage(activeFile.path)}
+              theme="vs-dark"
+              original={activeFile.originalContent}
+              modified={activeFile.content}
+              options={{
+                renderSideBySide: false,
                 readOnly: true,
                 minimap: { enabled: false },
                 fontSize: 13,
