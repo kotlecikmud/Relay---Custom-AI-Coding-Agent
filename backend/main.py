@@ -71,6 +71,22 @@ async def events_stream(session_id: str):
 
 # Serve Frontend static assets if built
 frontend_dist = _repo_root / "frontend" / "dist"
+if not frontend_dist.exists():
+    frontend_dir = _repo_root / "frontend"
+    if (frontend_dir / "package.json").exists():
+        print("📦 Frontend build (dist/) not found. Attempting to build frontend via npm so it can be served through Uvicorn...")
+        try:
+            import subprocess
+            node_modules = frontend_dir / "node_modules"
+            if not node_modules.exists():
+                print("Running `npm install` in frontend directory...")
+                subprocess.run(["npm", "install"], cwd=str(frontend_dir), check=True, shell=(os.name == "nt"))
+            print("Running `npm run build`...")
+            subprocess.run(["npm", "run", "build"], cwd=str(frontend_dir), check=True, shell=(os.name == "nt"))
+        except Exception as e:
+            print(f"⚠️ Automatic frontend build failed: {e}")
+            print("Please run `npm install` and `npm run build` inside the `frontend` directory manually.")
+
 if frontend_dist.exists():
     app.mount("/assets", StaticFiles(directory=str(frontend_dist / "assets")), name="assets")
 
@@ -82,13 +98,57 @@ if frontend_dist.exists():
             return FileResponse(file_path)
         # Otherwise fallback to index.html for React Router / SPA
         return FileResponse(frontend_dist / "index.html")
+else:
+    @app.get("/")
+    def root_fallback():
+        return {
+            "message": "AI Coding Agent API is running.",
+            "note": "Frontend static assets (frontend/dist) not found. Build frontend with 'npm run build' inside frontend/ to serve the UI through Uvicorn."
+        }
 
 if __name__ == "__main__":
+    import socket
     import uvicorn
+    from backend.config.settings import Settings
+
+    settings = Settings()
+    host = settings.app_host
+    port = settings.app_port
+
+    def get_local_ip() -> str:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(0.1)
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+            s.close()
+            return ip
+        except Exception:
+            try:
+                hostname = socket.gethostname()
+                ip = socket.gethostbyname(hostname)
+                if ip and not ip.startswith("127."):
+                    return ip
+            except Exception:
+                pass
+            return "127.0.0.1"
+
+    local_ip = get_local_ip()
+
+    print("\n" + "=" * 64)
+    print("  🚀 SelfImprovement AI Coding Agent Server Starting...")
+    print(f"  • Local:      http://localhost:{port}")
+    print(f"  • Loopback:   http://127.0.0.1:{port}")
+    if host == "0.0.0.0" or host == "":
+        print(f"  • Network:    http://{local_ip}:{port}  (Accessible on local network)")
+    else:
+        print(f"  • Bind Host:  http://{host}:{port}")
+    print("=" * 64 + "\n")
+
     uvicorn.run(
         "backend.main:app",
-        host="127.0.0.1",
-        port=8000,
+        host=host,
+        port=port,
         reload=True,
         # Only watch backend code, so writes to data/ (logs, DB, workspaces) don't trigger reloads
         reload_dirs=[str(_repo_root / "backend")],
