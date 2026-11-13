@@ -12,6 +12,8 @@ import {
   AlertTriangle,
   X,
   FileCode,
+  Download,
+  Upload,
 } from 'lucide-react';
 
 export const DashboardView: React.FC = () => {
@@ -19,8 +21,63 @@ export const DashboardView: React.FC = () => {
 
   // Modal states
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
   const [projectToDelete, setProjectToDelete] = useState<any | null>(null);
   const [deleteFilesOnDisk, setDeleteFilesOnDisk] = useState(false);
+
+  // Import states
+  const [importJsonData, setImportJsonData] = useState<any | null>(null);
+  const [importWorkingPath, setImportWorkingPath] = useState('');
+  const [importProjectName, setImportProjectName] = useState('');
+  const [importFileName, setImportFileName] = useState('');
+
+  const handleImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const parsed = JSON.parse(evt.target?.result as string);
+        setImportJsonData(parsed);
+        if (parsed?.project?.name && !importProjectName) {
+          setImportProjectName(parsed.project.name);
+        }
+      } catch (err: any) {
+        setError('Invalid JSON export file: ' + err.message);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importJsonData) {
+      setError('Please select a project export JSON file.');
+      return;
+    }
+    if (!importWorkingPath.trim()) {
+      setError('Please point to the working directory absolute path on this local installation.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.importProject({
+        export_data: importJsonData,
+        path: importWorkingPath.trim(),
+        name: importProjectName.trim() || undefined,
+      });
+      const updatedProjects = await api.getProjects();
+      setProjects(updatedProjects);
+      setShowImportModal(false);
+      await handleOpenProject(res.project);
+    } catch (err: any) {
+      setError(err.message || 'Failed to import project');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   // New Project Form states
   const [creationType, setCreationType] = useState<'empty' | 'import' | 'clone'>('empty');
@@ -119,7 +176,21 @@ export const DashboardView: React.FC = () => {
               Local-first autonomous software workstation with multi-model AI capabilities.
             </p>
           </div>
-          <div>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => {
+                setShowImportModal(true);
+                setImportJsonData(null);
+                setImportWorkingPath('');
+                setImportProjectName('');
+                setImportFileName('');
+                setError(null);
+              }}
+              className="bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800 font-medium px-4 py-2.5 rounded-xl text-sm flex items-center gap-2 transition-all hover:scale-[1.02]"
+            >
+              <Upload className="w-4 h-4 text-indigo-400" />
+              <span>Import Project</span>
+            </button>
             <button
               onClick={() => {
                 setShowCreateModal(true);
@@ -190,6 +261,27 @@ export const DashboardView: React.FC = () => {
                         <span className="px-2 py-0.5 text-[11px] font-medium rounded bg-slate-900 text-slate-400 border border-slate-800">
                           {proj.project_type}
                         </span>
+                        <button
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              const res = await api.exportProject(proj.id);
+                              const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(res, null, 2));
+                              const downloadAnchor = document.createElement('a');
+                              downloadAnchor.setAttribute("href", dataStr);
+                              downloadAnchor.setAttribute("download", `${proj.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-export.json`);
+                              document.body.appendChild(downloadAnchor);
+                              downloadAnchor.click();
+                              downloadAnchor.remove();
+                            } catch (err: any) {
+                              setError(err.message || 'Failed to export project');
+                            }
+                          }}
+                          className="p-1.5 text-slate-500 hover:text-indigo-400 hover:bg-indigo-950/40 rounded-lg transition-colors"
+                          title="Export Project (JSON)"
+                        >
+                          <Download className="w-4 h-4" />
+                        </button>
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -508,6 +600,104 @@ export const DashboardView: React.FC = () => {
                 {loading ? 'Removing...' : 'Confirm Remove'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import Project Modal */}
+      {showImportModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-950 border border-slate-800 rounded-2xl w-full max-w-lg p-6 space-y-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-indigo-950/60 border border-indigo-800/60 rounded-xl">
+                  <Upload className="w-5 h-5 text-indigo-400" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-semibold text-slate-100">Import Project</h3>
+                  <p className="text-xs text-slate-400">Restore project metadata, sessions & configuration</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowImportModal(false)}
+                className="text-slate-400 hover:text-slate-200 p-1 rounded-lg hover:bg-slate-900"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleImportSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Project Export JSON File *
+                </label>
+                <div className="flex items-center gap-2">
+                  <label className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 border border-slate-800 hover:border-slate-700 rounded-xl cursor-pointer text-sm text-slate-300 transition-all">
+                    <Upload className="w-4 h-4 text-slate-400" />
+                    <span className="truncate">{importFileName || 'Choose export json...'}</span>
+                    <input
+                      type="file"
+                      accept=".json"
+                      onChange={handleImportFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Working Directory Absolute Path *
+                </label>
+                <p className="text-[11px] text-slate-400 mb-1.5">
+                  Point to the absolute path of the workspace folder on this local installation.
+                </p>
+                <input
+                  type="text"
+                  value={importWorkingPath}
+                  onChange={(e) => setImportWorkingPath(e.target.value)}
+                  placeholder="e.g. C:\MyProjects\RelayApp or /home/user/projects/relay"
+                  className="w-full bg-slate-900 border border-slate-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Project Name (Optional Override)
+                </label>
+                <input
+                  type="text"
+                  value={importProjectName}
+                  onChange={(e) => setImportProjectName(e.target.value)}
+                  placeholder="Leave blank to use original name"
+                  className="w-full bg-slate-900 border border-slate-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                />
+              </div>
+
+              {error && (
+                <div className="p-3 bg-red-950/40 border border-red-800/60 rounded-xl text-xs text-red-300">
+                  {error}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="px-4 py-2.5 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-900 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading || !importJsonData || !importWorkingPath.trim()}
+                  className="px-5 py-2.5 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white transition-colors shadow-lg shadow-indigo-600/20"
+                >
+                  {loading ? 'Importing Project...' : 'Import Project'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

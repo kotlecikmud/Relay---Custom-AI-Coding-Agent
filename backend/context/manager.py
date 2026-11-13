@@ -141,6 +141,7 @@ class ContextManager:
             "",
             "Rules & Policies:",
             text["rules"],
+            "Maintain explicit self-notes, reasoning steps, hypotheses, and progress updates as you work so the user can follow your thoughts and progress in real time.",
             "",
             "Working in a large repository (fix a bug / change a feature):",
             text["guidance"],

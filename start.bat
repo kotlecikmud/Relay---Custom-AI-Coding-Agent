@@ -10,7 +10,7 @@ REM   start.bat clean    delete frontend\node_modules, reinstall it, then start 
 REM
 REM Installs whatever is missing: venv, Python packages, Node.js, frontend packages.
 
-set VENV_DIR=..\general_purpose_venv
+set VENV_DIR=venv
 set VENV_PYTHON=%VENV_DIR%\Scripts\python.exe
 
 REM ---------- Python virtual environment ----------

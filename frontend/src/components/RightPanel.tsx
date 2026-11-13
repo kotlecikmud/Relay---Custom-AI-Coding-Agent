@@ -293,6 +293,15 @@ export const RightPanel: React.FC = () => {
           </div>
         </div>
 
+        {currentAccount && (
+          <div className="flex items-center justify-between bg-slate-900/90 border border-slate-800/80 rounded px-2.5 py-1.5 text-xs mb-2">
+            <span className="text-[10px] uppercase font-semibold text-slate-500">Active API Key</span>
+            <span className="text-indigo-300 font-mono text-[11px] truncate max-w-[180px]" title={currentAccount.label}>
+              🔑 {currentAccount.label}
+            </span>
+          </div>
+        )}
+
         {/* Current Key Quota Used Progress Bar */}
         <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
           <span className="text-[10px] text-slate-400 font-medium">Current Key Quota Used</span>
@@ -509,6 +518,24 @@ export const RightPanel: React.FC = () => {
                 </span>
                 <p className="text-slate-200 font-medium">{progressNotes.main_goal}</p>
               </div>
+
+              {progressNotes.agent_thoughts && (
+                <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl space-y-1">
+                  <span className="text-[10px] uppercase font-semibold text-cyan-400 tracking-wider">
+                    Agent Self-Notes & Reasoning
+                  </span>
+                  <p className="text-slate-300 font-mono text-[11px] whitespace-pre-wrap">{progressNotes.agent_thoughts}</p>
+                </div>
+              )}
+
+              {progressNotes.hypothesis && (
+                <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl space-y-1">
+                  <span className="text-[10px] uppercase font-semibold text-purple-400 tracking-wider">
+                    Current Hypothesis
+                  </span>
+                  <p className="text-slate-300 text-[11px]">{progressNotes.hypothesis}</p>
+                </div>
+              )}
 
               <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl space-y-1">
                 <span className="text-[10px] uppercase font-semibold text-emerald-400 tracking-wider">

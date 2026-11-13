@@ -10,6 +10,11 @@ class ProjectCreateRequest(BaseModel):
     creation_type: Optional[str] = None # "empty", "import", "clone"
     approval_mode: Optional[str] = "Supervised" # "Supervised" or "Autonomous"
 
+class ProjectImportRequest(BaseModel):
+    export_data: Dict[str, Any]
+    path: str
+    name: Optional[str] = None
+
 class WorkspaceDirUpdateRequest(BaseModel):
     new_path: str
     migrate_files: bool = False

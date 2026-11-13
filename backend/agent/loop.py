@@ -475,9 +475,17 @@ class AgentLoop:
                 pending_steps = db.query(TaskStepModel).filter(TaskStepModel.task_id == task.id, TaskStepModel.status == "pending").all()
                 completed_steps = db.query(TaskStepModel).filter(TaskStepModel.task_id == task.id, TaskStepModel.status == "completed").all()
 
+                content_text = response.content or ""
+                agent_thoughts = content_text[:400] if content_text else "Analyzing workspace and executing actions..."
+                hypothesis = f"Executing iteration {task.iteration} to progress towards task goal."
+                challenges = "None encountered so far" if not task.error_message else task.error_message
+
                 progress_notes = {
                     "main_goal": task.prompt,
-                    "current_subtask": f"Iteration {task.iteration}: {response.content[:150] if response.content else 'Executing tool calls'}",
+                    "agent_thoughts": agent_thoughts,
+                    "hypothesis": hypothesis,
+                    "challenges_encountered": challenges,
+                    "current_subtask": f"Iteration {task.iteration}: {content_text[:150] if content_text else 'Executing tool calls'}...",
                     "remaining_work": f"{len(pending_steps)} steps pending" if pending_steps else "Finalizing results",
                     "files_touched": modified_files,
                     "completed_steps": [s.description for s in completed_steps],

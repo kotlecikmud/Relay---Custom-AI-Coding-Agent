@@ -39,6 +39,18 @@ export const api = {
     });
     return parseOrThrow(res);
   },
+  async exportProject(id: string) {
+    const res = await fetch(`${API_BASE}/projects/${id}/export`);
+    return parseOrThrow(res);
+  },
+  async importProject(data: { export_data: any; path: string; name?: string }) {
+    const res = await fetch(`${API_BASE}/projects/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
 
   // Sessions
   async getSessions(projectId: string) {

@@ -10,9 +10,15 @@ from backend.database.models import (
     Message,
     Task,
     UsageRecord,
+    TaskStep,
+    ToolExecution,
+    Checkpoint,
+    ProjectMemory,
+    get_utc_now,
 )
 from backend.api.schemas import (
     ProjectCreateRequest,
+    ProjectImportRequest,
     SessionCreateRequest,
     SessionUpdateRequest,
     MessageSendRequest,
@@ -188,6 +194,261 @@ def get_project(project_id: str, db: DBSession = Depends(get_db)):
     inspection = ProjectDetector.inspect_directory(Path(proj.path))
     return {
         "project": proj,
+        "inspection": inspection,
+    }
+
+
+@router.get("/projects/{project_id}/export")
+def export_project(project_id: str, db: DBSession = Depends(get_db)):
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    project_data = {
+        "name": proj.name,
+        "description": proj.description,
+        "project_type": proj.project_type,
+        "remote_url": proj.remote_url,
+        "default_branch": proj.default_branch,
+        "detected_frameworks": proj.detected_frameworks,
+        "detected_languages": proj.detected_languages,
+    }
+
+    sessions_db = db.query(Session).filter(Session.project_id == project_id).all()
+    sessions_data = []
+    for s in sessions_db:
+        messages_db = db.query(Message).filter(Message.session_id == s.id).order_by(Message.created_at.asc()).all()
+        messages_data = [
+            {
+                "role": m.role,
+                "content": m.content,
+                "tool_call_id": m.tool_call_id,
+                "tool_calls": m.tool_calls,
+                "created_at": m.created_at.isoformat() if m.created_at else None,
+            }
+            for m in messages_db
+        ]
+
+        tasks_db = db.query(Task).filter(Task.session_id == s.id).order_by(Task.created_at.asc()).all()
+        tasks_data = []
+        for t in tasks_db:
+            steps_data = [
+                {
+                    "step_number": st.step_number,
+                    "description": st.description,
+                    "status": st.status,
+                    "result": st.result,
+                }
+                for st in (t.steps or [])
+            ]
+            tools_data = [
+                {
+                    "tool_call_id": te.tool_call_id,
+                    "tool_name": te.tool_name,
+                    "parameters": te.parameters,
+                    "status": te.status,
+                    "requires_approval": te.requires_approval,
+                    "approval_prompt": te.approval_prompt,
+                    "output": te.output,
+                    "error": te.error,
+                    "execution_time_seconds": te.execution_time_seconds,
+                }
+                for te in (t.tool_executions or [])
+            ]
+            checkpoints_data = [
+                {
+                    "step_number": cp.step_number,
+                    "state_snapshot": cp.state_snapshot,
+                    "description": cp.description,
+                }
+                for cp in (t.checkpoints or [])
+            ]
+
+            tasks_data.append({
+                "prompt": t.prompt,
+                "status": t.status,
+                "provider": t.provider,
+                "model": t.model,
+                "iteration": t.iteration,
+                "max_iterations": t.max_iterations,
+                "plan_summary": t.plan_summary,
+                "result_summary": t.result_summary,
+                "error_message": t.error_message,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+                "steps": steps_data,
+                "tool_executions": tools_data,
+                "checkpoints": checkpoints_data,
+            })
+
+        usage_db = db.query(UsageRecord).filter(UsageRecord.session_id == s.id).all()
+        usage_data = [
+            {
+                "provider": u.provider,
+                "model": u.model,
+                "prompt_tokens": u.prompt_tokens,
+                "completion_tokens": u.completion_tokens,
+                "cost_usd": u.cost_usd,
+            }
+            for u in usage_db
+        ]
+
+        sessions_data.append({
+            "title": s.title,
+            "provider": s.provider,
+            "model": s.model,
+            "approval_mode": s.approval_mode,
+            "custom_approval_rules": s.custom_approval_rules,
+            "created_at": s.created_at.isoformat() if s.created_at else None,
+            "messages": messages_data,
+            "tasks": tasks_data,
+            "usage_records": usage_data,
+        })
+
+    memories_db = db.query(ProjectMemory).filter(ProjectMemory.project_id == project_id).all()
+    memories_data = [
+        {
+            "key": mem.key,
+            "value": mem.value,
+            "category": mem.category,
+        }
+        for mem in memories_db
+    ]
+
+    return {
+        "version": "1.0",
+        "exported_at": get_utc_now().isoformat(),
+        "project": project_data,
+        "sessions": sessions_data,
+        "memories": memories_data,
+    }
+
+
+@router.post("/projects/import")
+def import_project(req: ProjectImportRequest, background: BackgroundTasks, db: DBSession = Depends(get_db)):
+    data = req.export_data or {}
+    pdata = data.get("project")
+    if not pdata:
+        raise HTTPException(status_code=400, detail="Invalid export data: missing project metadata")
+
+    local_path = Path(req.path).resolve()
+    if not local_path.exists() or not local_path.is_dir():
+        raise HTTPException(status_code=400, detail=f"Working directory path not found or not a directory: {req.path}")
+
+    inspection = ProjectDetector.inspect_directory(local_path)
+    proj_name = req.name or pdata.get("name") or local_path.name
+
+    new_proj = Project(
+        name=proj_name,
+        description=pdata.get("description"),
+        project_type=pdata.get("project_type", "local"),
+        path=str(local_path),
+        remote_url=pdata.get("remote_url"),
+        default_branch=inspection.get("branch") or pdata.get("default_branch") or "main",
+        detected_frameworks=inspection.get("frameworks", []) or pdata.get("detected_frameworks", []),
+        detected_languages=inspection.get("languages", []) or pdata.get("detected_languages", []),
+    )
+    db.add(new_proj)
+    db.flush()
+
+    for sdata in data.get("sessions", []):
+        new_session = Session(
+            project_id=new_proj.id,
+            title=sdata.get("title", "Imported Session"),
+            provider=sdata.get("provider", "mock"),
+            model=sdata.get("model", "mock-model"),
+            approval_mode=sdata.get("approval_mode", "Supervised"),
+            custom_approval_rules=sdata.get("custom_approval_rules", {}),
+        )
+        db.add(new_session)
+        db.flush()
+
+        for mdata in sdata.get("messages", []):
+            msg = Message(
+                session_id=new_session.id,
+                role=mdata.get("role", "user"),
+                content=mdata.get("content", ""),
+                tool_call_id=mdata.get("tool_call_id"),
+                tool_calls=mdata.get("tool_calls"),
+            )
+            db.add(msg)
+
+        for tdata in sdata.get("tasks", []):
+            task = Task(
+                session_id=new_session.id,
+                prompt=tdata.get("prompt", ""),
+                status=tdata.get("status", "Pending"),
+                provider=tdata.get("provider", "mock"),
+                model=tdata.get("model", "mock-model"),
+                iteration=tdata.get("iteration", 0),
+                max_iterations=tdata.get("max_iterations", 60),
+                plan_summary=tdata.get("plan_summary"),
+                result_summary=tdata.get("result_summary"),
+                error_message=tdata.get("error_message"),
+            )
+            db.add(task)
+            db.flush()
+
+            for stdata in tdata.get("steps", []):
+                step = TaskStep(
+                    task_id=task.id,
+                    step_number=stdata.get("step_number", 1),
+                    description=stdata.get("description", ""),
+                    status=stdata.get("status", "pending"),
+                    result=stdata.get("result"),
+                )
+                db.add(step)
+
+            for tedata in tdata.get("tool_executions", []):
+                texec = ToolExecution(
+                    task_id=task.id,
+                    tool_call_id=tedata.get("tool_call_id", ""),
+                    tool_name=tedata.get("tool_name", ""),
+                    parameters=tedata.get("parameters", {}),
+                    status=tedata.get("status", "pending"),
+                    requires_approval=tedata.get("requires_approval", False),
+                    approval_prompt=tedata.get("approval_prompt"),
+                    output=tedata.get("output"),
+                    error=tedata.get("error"),
+                    execution_time_seconds=tedata.get("execution_time_seconds"),
+                )
+                db.add(texec)
+
+            for cpdata in tdata.get("checkpoints", []):
+                cp = Checkpoint(
+                    task_id=task.id,
+                    step_number=cpdata.get("step_number", 1),
+                    state_snapshot=cpdata.get("state_snapshot", {}),
+                    description=cpdata.get("description", ""),
+                )
+                db.add(cp)
+
+        for udata in sdata.get("usage_records", []):
+            urec = UsageRecord(
+                session_id=new_session.id,
+                provider=udata.get("provider", "mock"),
+                model=udata.get("model", "mock-model"),
+                prompt_tokens=udata.get("prompt_tokens", 0),
+                completion_tokens=udata.get("completion_tokens", 0),
+                cost_usd=udata.get("cost_usd", 0.0),
+            )
+            db.add(urec)
+
+    for memdata in data.get("memories", []):
+        mem = ProjectMemory(
+            project_id=new_proj.id,
+            key=memdata.get("key", ""),
+            value=memdata.get("value", ""),
+            category=memdata.get("category", "general"),
+        )
+        db.add(mem)
+
+    db.commit()
+    db.refresh(new_proj)
+
+    background.add_task(_index_project_in_background, new_proj.id, new_proj.path)
+
+    return {
+        "project": new_proj,
         "inspection": inspection,
     }
 
