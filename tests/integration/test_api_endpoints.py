@@ -48,3 +48,32 @@ def test_api_projects_and_sessions():
         prov_resp = client.get("/api/settings/providers")
         assert prov_resp.status_code == 200
         assert any(p["provider_name"] == "mock" for p in prov_resp.json())
+
+
+def test_agent_prompt_settings_endpoints():
+    try:
+        r = client.get("/api/settings/agent-prompt")
+        assert r.status_code == 200
+        assert "DPC" not in r.json()["defaults"]["rules"]
+
+        r = client.put("/api/settings/agent-prompt", json={"rules": "1. Only edit what is asked."})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["sections"]["rules"] == "1. Only edit what is asked."
+        assert body["customized"]["rules"] is True
+        assert body["customized"]["system_prompt"] is False
+
+        r = client.post("/api/settings/agent-prompt/reset", json={"sections": ["bogus"]})
+        assert r.status_code == 400
+    finally:
+        r = client.post("/api/settings/agent-prompt/reset", json={})
+        assert r.status_code == 200
+        assert r.json()["customized"]["rules"] is False
+
+
+def test_dpc_directory_can_be_opened_as_project():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dpc = Path(tmpdir) / "DPC"
+        dpc.mkdir()
+        resp = client.post("/api/projects", json={"name": "DPC project", "path": str(dpc)})
+        assert resp.status_code == 200

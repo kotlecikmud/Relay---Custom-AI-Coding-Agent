@@ -39,7 +39,7 @@ class SecurityManager:
     def validate_workspace_path(workspace_path: Path, target_path: str | Path) -> Path:
         """
         Ensures target_path resolves strictly within workspace_path,
-        preventing directory traversal, and specifically disallows access to DPC/.
+        preventing directory traversal outside the workspace.
         """
         workspace_resolved = Path(workspace_path).resolve()
         
@@ -55,19 +55,6 @@ class SecurityManager:
             resolved.relative_to(workspace_resolved)
         except ValueError:
             raise PermissionError(f"Access denied: Path '{target_path}' is outside authorized workspace '{workspace_path}'.")
-
-        # Explicit protection for DPC directory (whether it exists on disk or not)
-        dpc_resolved = (settings.base_dir / "DPC").resolve()
-        try:
-            resolved.relative_to(dpc_resolved)
-            raise PermissionError("Access denied: Modification or access to 'DPC/' is strictly forbidden.")
-        except ValueError:
-            pass
-
-        # Also check if any component in relative or resolved path is named DPC
-        parts = resolved.parts
-        if "DPC" in parts:
-            raise PermissionError("Access denied: Modification or access to 'DPC/' is strictly forbidden.")
 
         return resolved
 

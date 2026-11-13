@@ -56,7 +56,7 @@ class ProjectDetector:
 
         # Inspect root files and one level down
         for root, dirs, files in os.walk(path):
-            # Exclude node_modules, .git, venv, DPC
+            # Exclude node_modules, .git, venv and other non-source directories
             dirs[:] = [d for d in dirs if not is_ignored_directory(d, Path(root))]
             files = [f for f in files if not is_ignored_filename(f)]
             

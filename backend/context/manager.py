@@ -3,7 +3,7 @@ import platform
 import re
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
-from backend.database.models import ProjectMemory, Project
+from backend.database.models import ProjectMemory, Project, SystemSetting
 from backend.providers.base import ChatMessage
 from backend.tools.terminal import shell_description
 
@@ -11,6 +11,93 @@ MAX_CONTEXT_TOKENS = 16000
 TOOL_OUTPUT_LIMIT = 12000   # chars of one tool result that are ever sent to the model
 OLD_RESULT_LIMIT = 600      # chars kept of tool results that are no longer "recent"
 RECENT_GROUPS_FULL = 3      # this many latest tool rounds keep their full output
+
+# ---- Editable agent instructions --------------------------------------------------------------
+# These three sections of the system prompt can be overridden by the user (Settings -> Agent Prompt).
+# Overrides are stored in the `system_settings` table; a missing/blank override means "use the default".
+# The project facts (name, path, OS, languages, frameworks), the repository map and project memory
+# are always generated automatically and are not part of these sections.
+DEFAULT_SYSTEM_PROMPT = "You are an autonomous AI coding workstation agent."
+
+DEFAULT_RULES = "\n".join([
+    "1. Inspect before modifying: read the relevant code before proposing edits.",
+    "2. Targeted patches: Prefer targeted search-and-replace using 'edit_file' over full rewrites.",
+    "3. Validation: Test your changes using terminal commands when appropriate.",
+    "4. Safety: Never access or modify files outside the authorized workspace.",
+    "5. Plan: When starting a new task, formulate a clear concise numbered plan.",
+])
+
+DEFAULT_GUIDANCE = "\n".join([
+    "- A repository map is given below. It already excludes virtualenvs, .git, dependency and build folders. "
+    "Do NOT list or read the whole repo; start from the map.",
+    "- Locate the code: use the 'most likely relevant files' list, then 'search_files' (text/regex) and "
+    "'find_files' (by name). Prefer these over repeated 'list_dir'.",
+    "- Search efficiently: search_files takes a regex, so combine synonyms in ONE call (e.g. 'thermal|label|barcode|print_chemistry') "
+    "and issue several independent tool calls in a single response. Never repeat a search you already ran. "
+    "After at most 3 searches, read the most promising file with read_file instead of searching again.",
+    "- You have a limited number of steps. Do not spend them all exploring: once you understand the code, make the change.",
+    "- Read narrowly: 'read_file' supports start_line/max_lines. Read the function you will change plus its callers/tests, not entire files.",
+    "- For a bug: find the root cause and reproduce it (run the failing test or command) before editing, then re-run it afterwards.",
+    "- For an update to functionality: find every place the behaviour is used (search for the symbol) so the change is complete and consistent.",
+    "- Make the smallest change that solves the task, keep the existing code style, and do not touch unrelated files.",
+    "- Finish with a short summary: what was wrong/changed, which files, and how it was verified.",
+])
+
+# setting key -> default text
+PROMPT_SECTION_DEFAULTS: Dict[str, str] = {
+    "system_prompt": DEFAULT_SYSTEM_PROMPT,
+    "rules": DEFAULT_RULES,
+    "guidance": DEFAULT_GUIDANCE,
+}
+_PROMPT_SETTING_PREFIX = "agent_prompt_"
+MAX_PROMPT_SECTION_CHARS = 20000
+
+
+class AgentPromptSettings:
+    """Reads/writes the user-editable parts of the agent system prompt."""
+
+    @staticmethod
+    def _key(section: str) -> str:
+        return _PROMPT_SETTING_PREFIX + section
+
+    @classmethod
+    def get_overrides(cls, db: Session) -> Dict[str, str]:
+        """Returns only the sections the user has customised."""
+        keys = {cls._key(sec): sec for sec in PROMPT_SECTION_DEFAULTS}
+        rows = db.query(SystemSetting).filter(SystemSetting.key.in_(list(keys))).all()
+        return {keys[r.key]: r.value for r in rows if r.value and r.value.strip()}
+
+    @classmethod
+    def get_effective(cls, db: Session) -> Dict[str, str]:
+        overrides = cls.get_overrides(db)
+        return {sec: overrides.get(sec, default) for sec, default in PROMPT_SECTION_DEFAULTS.items()}
+
+    @classmethod
+    def save(cls, db: Session, values: Dict[str, Optional[str]]) -> None:
+        """Saves sections. A blank value or one equal to the default clears the override."""
+        for sec, value in values.items():
+            if sec not in PROMPT_SECTION_DEFAULTS or value is None:
+                continue
+            value = value.replace("\r\n", "\n").strip()
+            if len(value) > MAX_PROMPT_SECTION_CHARS:
+                raise ValueError(f"'{sec}' is too long (max {MAX_PROMPT_SECTION_CHARS} characters).")
+            rec = db.query(SystemSetting).filter(SystemSetting.key == cls._key(sec)).first()
+            if not value or value == PROMPT_SECTION_DEFAULTS[sec]:
+                if rec:
+                    db.delete(rec)
+                continue
+            if rec:
+                rec.value = value
+            else:
+                db.add(SystemSetting(key=cls._key(sec), value=value))
+        db.commit()
+
+    @classmethod
+    def reset(cls, db: Session, sections: Optional[List[str]] = None) -> None:
+        targets = [cls._key(sec) for sec in (sections or PROMPT_SECTION_DEFAULTS)]
+        db.query(SystemSetting).filter(SystemSetting.key.in_(targets)).delete(synchronize_session=False)
+        db.commit()
+
 
 class ContextManager:
     @staticmethod
@@ -36,9 +123,16 @@ class ContextManager:
         project: Project,
         memories: List[Dict[str, Any]],
         repo_context: Optional[str] = None,
+        overrides: Optional[Dict[str, str]] = None,
     ) -> str:
+        """
+        `overrides` maps a section name ('system_prompt', 'rules', 'guidance') to user-supplied text
+        (see AgentPromptSettings). Missing/blank sections fall back to the defaults.
+        """
+        text = {**PROMPT_SECTION_DEFAULTS, **{k: v for k, v in (overrides or {}).items() if v and v.strip()}}
+
         prompt_lines = [
-            "You are an autonomous AI coding workstation agent.",
+            text["system_prompt"],
             f"Current Project: {project.name}",
             f"Project Path: {project.path}",
             f"Operating System: {platform.system()} - terminal commands run in: {shell_description()}",
@@ -46,26 +140,10 @@ class ContextManager:
             f"Detected Frameworks: {', '.join(project.detected_frameworks or [])}",
             "",
             "Rules & Policies:",
-            "1. Inspect before modifying: read the relevant code before proposing edits.",
-            "2. Targeted patches: Prefer targeted search-and-replace using 'edit_file' over full rewrites.",
-            "3. Validation: Test your changes using terminal commands when appropriate.",
-            "4. Safety: Never access or modify files outside authorized workspace. Keep 'DPC/' completely untouched.",
-            "5. Plan: When starting a new task, formulate a clear concise numbered plan.",
+            text["rules"],
             "",
             "Working in a large repository (fix a bug / change a feature):",
-            "- A repository map is given below. It already excludes virtualenvs, .git, dependency and build folders. "
-            "Do NOT list or read the whole repo; start from the map.",
-            "- Locate the code: use the 'most likely relevant files' list, then 'search_files' (text/regex) and "
-            "'find_files' (by name). Prefer these over repeated 'list_dir'.",
-            "- Search efficiently: search_files takes a regex, so combine synonyms in ONE call (e.g. 'thermal|label|barcode|print_chemistry') "
-            "and issue several independent tool calls in a single response. Never repeat a search you already ran. "
-            "After at most 3 searches, read the most promising file with read_file instead of searching again.",
-            "- You have a limited number of steps. Do not spend them all exploring: once you understand the code, make the change.",
-            "- Read narrowly: 'read_file' supports start_line/max_lines. Read the function you will change plus its callers/tests, not entire files.",
-            "- For a bug: find the root cause and reproduce it (run the failing test or command) before editing, then re-run it afterwards.",
-            "- For an update to functionality: find every place the behaviour is used (search for the symbol) so the change is complete and consistent.",
-            "- Make the smallest change that solves the task, keep the existing code style, and do not touch unrelated files.",
-            "- Finish with a short summary: what was wrong/changed, which files, and how it was verified.",
+            text["guidance"],
         ]
 
         if repo_context:

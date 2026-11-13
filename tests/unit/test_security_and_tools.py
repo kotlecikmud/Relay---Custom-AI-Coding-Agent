@@ -20,9 +20,21 @@ def test_security_traversal_prevention():
         with pytest.raises(PermissionError):
             security_manager.validate_workspace_path(workspace, "../secret.txt")
 
-        # Explicit DPC protection
-        with pytest.raises(PermissionError):
-            security_manager.validate_workspace_path(Path("/app"), "DPC/photo.png")
+def test_dpc_directory_is_editable():
+    """A folder called DPC is ordinary project content, not a protected area."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workspace = Path(tmpdir)
+        dpc_file = security_manager.validate_workspace_path(workspace, "DPC/photo.py")
+        assert dpc_file == (workspace.resolve() / "DPC" / "photo.py")
+
+        tools = FilesystemTools(workspace)
+        tools.write_file("DPC/main.py", "print('hi')\n")
+        assert "hi" in tools.read_file("DPC/main.py")["content"]
+        assert tools.edit_file_diff("DPC/main.py", "hi", "bye")["status"] == "applied"
+        assert "bye" in tools.read_file("DPC/main.py")["content"]
+
+        # ...and it shows up in searches/listings
+        assert any("DPC" in str(x) for x in tools.search_files("bye").values() if x)
 
 def test_command_validation():
     assert security_manager.validate_command("ls -la") is True

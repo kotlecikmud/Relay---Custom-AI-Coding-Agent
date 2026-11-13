@@ -193,6 +193,28 @@ export const api = {
     return parseOrThrow(res);
   },
 
+  // Agent system prompt & rules
+  async getAgentPrompt() {
+    const res = await fetch(`${API_BASE}/settings/agent-prompt`);
+    return parseOrThrow(res);
+  },
+  async updateAgentPrompt(sections: { system_prompt?: string; rules?: string; guidance?: string }) {
+    const res = await fetch(`${API_BASE}/settings/agent-prompt`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sections),
+    });
+    return parseOrThrow(res);
+  },
+  async resetAgentPrompt(sectionNames?: string[]) {
+    const res = await fetch(`${API_BASE}/settings/agent-prompt/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sections: sectionNames ?? null }),
+    });
+    return parseOrThrow(res);
+  },
+
   // Available Providers
   async getAvailableProviders() {
     const res = await fetch(`${API_BASE}/providers/available`);

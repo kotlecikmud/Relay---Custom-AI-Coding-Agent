@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { api } from '../services/api';
+import { AgentPromptPanel } from '../components/AgentPromptPanel';
 import {
   Check,
   AlertCircle,
@@ -14,7 +15,7 @@ import {
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt'>('queue');
 
   // Workspaces Directory State
   const [currentWorkspacesDir, setCurrentWorkspacesDir] = useState<string>('');
@@ -321,6 +322,14 @@ export const SettingsView: React.FC = () => {
           >
             Workspaces Directory
           </button>
+          <button
+            onClick={() => setActiveTab('prompt')}
+            className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
+              activeTab === 'prompt' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Agent Prompt & Rules
+          </button>
         </div>
 
         {/* Tab 1: Global Fallback Queue */}
@@ -480,6 +489,9 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Tab 3: Agent system prompt & rules */}
+        {activeTab === 'prompt' && <AgentPromptPanel onStatus={setStatusMsg} />}
 
         {/* Tab 2: Workspaces Directory */}
         {activeTab === 'workspaces' && (

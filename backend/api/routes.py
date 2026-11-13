@@ -22,12 +22,15 @@ from backend.api.schemas import (
     GitBranchRequest,
     GitPushRequest,
     WorkspaceDirUpdateRequest,
+    AgentPromptUpdateRequest,
+    AgentPromptResetRequest,
     ProviderAccountCreateRequest,
     ProviderAccountUpdateRequest,
     FallbackQueueReorderRequest,
     GeminiDiscoverRequest,
 )
 from backend.context.project_detector import ProjectDetector
+from backend.context.manager import AgentPromptSettings, PROMPT_SECTION_DEFAULTS
 from backend.vcs.manager import GitManager
 from backend.security.manager import security_manager
 from backend.tools.filesystem import FilesystemTools
@@ -116,9 +119,6 @@ def create_project(req: ProjectCreateRequest, background: BackgroundTasks, db: D
         if not req.path:
             raise HTTPException(status_code=400, detail="Path is required for local project.")
         local_path = Path(req.path).resolve()
-        # Security: check DPC isolation
-        if "DPC" in local_path.parts or local_path == (settings.base_dir / "DPC").resolve():
-            raise HTTPException(status_code=403, detail="DPC directory cannot be opened as a project.")
         if not local_path.exists() or not local_path.is_dir():
             raise HTTPException(status_code=400, detail=f"Directory not found: {req.path}")
         
@@ -434,9 +434,6 @@ async def update_workspaces_dir(req: WorkspaceDirUpdateRequest, db: DBSession = 
     old_dir = workspace_manager.get_workspaces_dir(db)
     new_dir = Path(req.new_path).resolve()
 
-    if "DPC" in new_dir.parts:
-        raise HTTPException(status_code=403, detail="Workspaces directory cannot be located inside DPC.")
-
     # Update setting in DB
     workspace_manager.set_workspaces_dir(db, new_dir)
 
@@ -449,6 +446,37 @@ async def update_workspaces_dir(req: WorkspaceDirUpdateRequest, db: DBSession = 
         "new_path": str(new_dir),
         "migrating": req.migrate_files and old_dir != new_dir,
     }
+
+# --- Agent system prompt & rules ---
+def _agent_prompt_payload(db: DBSession) -> dict:
+    overrides = AgentPromptSettings.get_overrides(db)
+    effective = AgentPromptSettings.get_effective(db)
+    return {
+        "sections": effective,
+        "defaults": dict(PROMPT_SECTION_DEFAULTS),
+        "customized": {sec: sec in overrides for sec in PROMPT_SECTION_DEFAULTS},
+    }
+
+@router.get("/settings/agent-prompt")
+def get_agent_prompt(db: DBSession = Depends(get_db)):
+    return _agent_prompt_payload(db)
+
+@router.put("/settings/agent-prompt")
+def update_agent_prompt(req: AgentPromptUpdateRequest, db: DBSession = Depends(get_db)):
+    try:
+        AgentPromptSettings.save(db, req.model_dump(exclude_none=True))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _agent_prompt_payload(db)
+
+@router.post("/settings/agent-prompt/reset")
+def reset_agent_prompt(req: AgentPromptResetRequest, db: DBSession = Depends(get_db)):
+    if req.sections:
+        unknown = [s for s in req.sections if s not in PROMPT_SECTION_DEFAULTS]
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"Unknown sections: {', '.join(unknown)}")
+    AgentPromptSettings.reset(db, req.sections)
+    return _agent_prompt_payload(db)
 
 @router.get("/settings/workspaces-dir/migration")
 def get_migration_status():

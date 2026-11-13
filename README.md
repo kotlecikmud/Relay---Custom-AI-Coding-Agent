@@ -14,7 +14,7 @@ A local-first, provider-independent autonomous software development workstation 
   - Real-time Agent Chat with markdown streaming and tool execution cards
   - Real-time event updates via Server-Sent Events (SSE)
 - **Local & Remote Projects**:
-  - Open local directory projects in place (strictly jailing execution to project workspace and strictly isolating `DPC/`)
+  - Open local directory projects in place (strictly jailing execution to project workspace)
   - Clone remote Git repositories with branch management and credentials
 - **Local Secret Encryption**: API keys stored at rest using AES / Fernet symmetric encryption.
 

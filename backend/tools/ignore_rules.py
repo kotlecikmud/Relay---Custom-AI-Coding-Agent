@@ -29,8 +29,6 @@ IGNORED_DIRECTORIES = {
     ".idea", ".vscode",
     # Third-party code checked into the repo
     "vendor",
-    # This application's own isolated area
-    "DPC",
 }
 
 # Directory names that are only build output when a build manifest sits next to them.

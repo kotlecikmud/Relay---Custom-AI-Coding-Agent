@@ -20,7 +20,7 @@ from backend.database.models import (
 from backend.providers.base import ChatMessage, ToolCallRequest
 from backend.agent.provider_router import ProviderRouter, AllProvidersExhausted
 from backend.agent.tool_executor import ToolExecutor, TOOL_DEFINITIONS, describe_tool_call
-from backend.context.manager import ContextManager
+from backend.context.manager import ContextManager, AgentPromptSettings
 from backend.context.repo_index import RepoIndexStore
 from backend.api.sse import sse_manager
 
@@ -115,7 +115,12 @@ class AgentLoop:
 
             # Load project memories
             memories = ContextManager.load_project_memory(db, project.id)
-            base_system_prompt = ContextManager.build_system_prompt(project, memories, repo_context=repo_context)
+            base_system_prompt = ContextManager.build_system_prompt(
+                project,
+                memories,
+                repo_context=repo_context,
+                overrides=AgentPromptSettings.get_overrides(db),
+            )
 
             # Reconstruct conversation history (repaired so any provider can replay it after a handoff)
             messages: List[ChatMessage] = [ChatMessage(role="system", content=base_system_prompt)]

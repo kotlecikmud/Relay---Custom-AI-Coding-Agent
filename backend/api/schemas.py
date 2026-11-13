@@ -14,6 +14,15 @@ class WorkspaceDirUpdateRequest(BaseModel):
     new_path: str
     migrate_files: bool = False
 
+class AgentPromptUpdateRequest(BaseModel):
+    # Any omitted/None section is left unchanged. A blank string resets that section to its default.
+    system_prompt: Optional[str] = None
+    rules: Optional[str] = None
+    guidance: Optional[str] = None
+
+class AgentPromptResetRequest(BaseModel):
+    sections: Optional[List[str]] = None  # None = reset everything
+
 class ProviderAccountCreateRequest(BaseModel):
     provider_name: str
     label: str
