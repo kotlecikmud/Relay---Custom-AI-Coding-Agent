@@ -45,7 +45,10 @@ TOOL_DEFINITIONS = [
     ),
     ToolDefinition(
         name="edit_file",
-        description="Targeted patch / search-and-replace modification of a file.",
+        description=("Targeted patch / search-and-replace modification of a file. Provide a unique multi-line search_block copied from the CURRENT file. "
+                         "The editor first tries exact matching, then a unique whitespace/indentation-normalized whole-line match. "
+                         "If it fails, re-read the current target lines and construct a new block; never repeat the same failed arguments. "
+                         "Python edits are syntax-checked when the original file is valid and writes are atomic."),
         parameters={
             "type": "object",
             "properties": {

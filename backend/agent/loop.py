@@ -163,6 +163,7 @@ class AgentLoop:
 
             # Identical read-only lookups are answered from "already done" instead of burning a step again
             seen_lookups: set = set()
+            seen_failed_edits: set = set()
             WRITE_TOOLS = {"write_file", "edit_file", "delete_file", "run_terminal", "git_commit"}
 
             def handoff_hook(msgs, from_label, to_label, reason):
@@ -398,6 +399,11 @@ class AgentLoop:
                         lookup_key = (tc.name, json.dumps(tc.arguments, sort_keys=True, default=str))
                         is_dupe = False
                         file_change = None
+                        if tc.name == "edit_file" and lookup_key in seen_failed_edits:
+                            raise ValueError(
+                                "This exact edit_file request already failed. Re-read the current file section and "
+                                "send a revised search_block with fresh surrounding context; do not repeat the same patch."
+                            )
                         if tc.name in WRITE_TOOLS:
                             seen_lookups.clear()  # the workspace changed, earlier lookups may now differ
                             tool_result, file_change = await tool_executor.execute_tool_tracked(tc.name, tc.arguments)
@@ -455,6 +461,8 @@ class AgentLoop:
                             "result": tool_result,
                         })
                     except Exception as err:
+                        if tc.name == "edit_file":
+                            seen_failed_edits.add((tc.name, json.dumps(tc.arguments, sort_keys=True, default=str)))
                         dur = time.time() - start_t
                         tool_exec.status = "failed"
                         tool_exec.error = str(err)

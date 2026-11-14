@@ -22,7 +22,9 @@ DEFAULT_SYSTEM_PROMPT = "You are an autonomous AI coding workstation agent."
 
 DEFAULT_RULES = "\n".join([
     "1. Inspect before modifying: read the relevant code before proposing edits.",
-    "2. Targeted patches: Prefer targeted search-and-replace using 'edit_file' over full rewrites.",
+    "2. Targeted patches: Prefer targeted search-and-replace using 'edit_file' over full rewrites. Copy the search block from the latest read_file output; include enough surrounding lines to make it unique. The editor tolerates indentation/whitespace-only differences, but ambiguous matches are rejected.",
+    "2a. Recover from edit failures: Never repeat identical edit_file arguments after an error. Re-read the current file section, rebuild the search block from the latest contents, and try once with more context. If that still fails, explain the blocker instead of looping.",
+    "2b. Large files: Do not rewrite an entire large source file. Use read_file with start_line/max_lines to inspect a focused region, then apply a small edit_file patch. After editing, re-read the changed region and verify the returned status is applied and verified.",
     "3. Validation: Test your changes using terminal commands when appropriate.",
     "4. Safety: Never access or modify files outside the authorized workspace.",
     "5. Plan: When starting a new task, formulate a clear concise numbered plan.",

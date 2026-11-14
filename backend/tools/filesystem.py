@@ -4,6 +4,8 @@ import re
 import shutil
 import difflib
 import subprocess
+import tempfile
+import ast
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from backend.security.manager import security_manager
@@ -147,19 +149,48 @@ class FilesystemTools:
                         return {"pattern": pattern, "files": results, "truncated": True, "scanned": scanned}
         return {"pattern": pattern, "files": results, "truncated": False, "scanned": scanned}
 
+    @staticmethod
+    def _atomic_write_text(target: Path, content: str) -> None:
+        """Replace a text file atomically so interrupted writes cannot truncate it."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        old_mode = None
+        try:
+            old_mode = target.stat().st_mode
+        except OSError:
+            pass
+        fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if old_mode is not None:
+                os.chmod(temp_name, old_mode)
+            os.replace(temp_name, target)
+        except Exception:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
+
+    @staticmethod
+    def _normalized_lines(text: str) -> List[str]:
+        # Ignore indentation/trailing-space differences for matching only. The
+        # original source slice is retained when applying the replacement.
+        return [re.sub(r"\s+", " ", line.strip()) for line in text.splitlines()]
+
     def write_file(self, filepath: str, content: str) -> Dict[str, Any]:
         target = self._resolve(filepath)
         target.parent.mkdir(parents=True, exist_ok=True)
-        
+
         existed = target.exists()
         old_content = ""
         if existed:
-            with open(target, "r", encoding="utf-8", errors="replace") as f:
+            with open(target, "r", encoding="utf-8", errors="replace", newline="") as f:
                 old_content = f.read()
 
-        with open(target, "w", encoding="utf-8") as f:
-            f.write(content)
-
+        self._atomic_write_text(target, content)
         diff = "".join(difflib.unified_diff(
             old_content.splitlines(keepends=True),
             content.splitlines(keepends=True),
@@ -172,24 +203,91 @@ class FilesystemTools:
             "created": not existed,
             "bytes_written": len(content.encode("utf-8")),
             "diff": diff,
+            "status": "applied",
         }
 
     def edit_file_diff(self, filepath: str, search_block: str, replace_block: str) -> Dict[str, Any]:
+        """Apply a unique exact or whitespace-tolerant block replacement atomically."""
         target = self._resolve(filepath)
         if not target.exists() or not target.is_file():
             raise FileNotFoundError(f"File not found: {filepath}")
+        if not search_block:
+            raise ValueError("search_block must not be empty")
 
-        with open(target, "r", encoding="utf-8") as f:
+        with open(target, "r", encoding="utf-8", errors="replace", newline="") as f:
             content = f.read()
 
-        if search_block not in content:
-            raise ValueError(f"Target search block not found in {filepath}. Please verify the exact lines to replace.")
+        exact_count = content.count(search_block)
+        if exact_count > 1:
+            raise ValueError(
+                f"Search block matches {exact_count} locations in {filepath}. "
+                "Include more surrounding lines to identify one unique location."
+            )
+        match_start = content.find(search_block)
+        match_end = match_start + len(search_block) if match_start >= 0 else -1
+        match_mode = "exact"
 
-        count = content.count(search_block)
-        if count > 1:
-            raise ValueError(f"Search block matches {count} locations in {filepath}. Please provide more surrounding context to match uniquely.")
+        if match_start < 0:
+            # Match whole lines after normalizing indentation and whitespace.
+            # Requiring a unique match avoids silently editing the wrong block.
+            source_lines = content.splitlines(keepends=True)
+            search_lines = search_block.splitlines()
+            normalized_source = self._normalized_lines("".join(source_lines))
+            normalized_search = self._normalized_lines(search_block)
+            candidates = []
+            if normalized_search and any(normalized_search):
+                width = len(normalized_search)
+                for index in range(0, len(normalized_source) - width + 1):
+                    if normalized_source[index:index + width] == normalized_search:
+                        start = sum(len(line) for line in source_lines[:index])
+                        end = start + sum(len(line) for line in source_lines[index:index + width])
+                        candidates.append((start, end))
+            if len(candidates) == 1:
+                match_start, match_end = candidates[0]
+                match_mode = "whitespace_normalized"
+                # A line-oriented match includes the final source newline; keep
+                # it when the model's search snippet omitted that terminator.
+                if not search_block.endswith(("\n", "\r")) and content[match_end:match_end + 1] in ("\n", "\r"):
+                    replace_block += content[match_end:match_end + 1]
+            elif len(candidates) > 1:
+                raise ValueError(
+                    f"Search block matches {len(candidates)} locations in {filepath} after whitespace normalization. "
+                    "Include more surrounding lines to identify one unique location."
+                )
+            else:
+                # Give the model useful diagnostics rather than encouraging it
+                # to resend the same failed edit.
+                needle = next((line.strip() for line in search_block.splitlines() if line.strip()), "")
+                nearby = []
+                if needle:
+                    for number, line in enumerate(content.splitlines(), start=1):
+                        if needle[: min(40, len(needle))] in line.strip():
+                            nearby.append(number)
+                            if len(nearby) == 5:
+                                break
+                hint = f" Similar text may be near lines {nearby}." if nearby else " Re-read the target with read_file and use exact current lines."
+                raise ValueError(f"Target block not found in {filepath}.{hint}")
 
-        new_content = content.replace(search_block, replace_block, 1)
+        new_content = content[:match_start] + replace_block + content[match_end:]
+        if new_content == content:
+            return {"path": str(target.relative_to(self.workspace_path)), "diff": "", "status": "unchanged", "match_mode": match_mode}
+
+        # Refuse to introduce a syntax error into a Python file that was valid
+        # before the edit. Existing broken files remain editable for repair work.
+        if target.suffix.lower() == ".py":
+            try:
+                ast.parse(content, filename=str(target))
+                original_was_valid = True
+            except SyntaxError:
+                original_was_valid = False
+            if original_was_valid:
+                try:
+                    ast.parse(new_content, filename=str(target))
+                except SyntaxError as exc:
+                    raise ValueError(
+                        f"Edit rejected: it would make {filepath} invalid Python "
+                        f"(line {exc.lineno}, {exc.msg}). Correct the replacement and retry."
+                    ) from exc
 
         diff = "".join(difflib.unified_diff(
             content.splitlines(keepends=True),
@@ -197,14 +295,20 @@ class FilesystemTools:
             fromfile=f"a/{filepath}",
             tofile=f"b/{filepath}",
         ))
+        self._atomic_write_text(target, new_content)
 
-        with open(target, "w", encoding="utf-8") as f:
-            f.write(new_content)
+        # Confirm the on-disk result before reporting success to the agent/UI.
+        with open(target, "r", encoding="utf-8", errors="replace", newline="") as f:
+            verified = f.read()
+        if verified != new_content:
+            raise IOError(f"Post-write verification failed for {filepath}")
 
         return {
             "path": str(target.relative_to(self.workspace_path)),
             "diff": diff,
             "status": "applied",
+            "match_mode": match_mode,
+            "verified": True,
         }
 
     def delete_file(self, filepath: str) -> Dict[str, Any]:
