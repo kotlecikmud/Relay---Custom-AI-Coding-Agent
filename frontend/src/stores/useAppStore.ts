@@ -67,6 +67,10 @@ interface AppState {
   providerSettings: ProviderSetting[];
   setUsageRecords: (records: UsageRecord[]) => void;
   setProviderSettings: (settings: ProviderSetting[]) => void;
+
+  // Theme
+  theme: 'default' | 'graphite-dark' | 'seashore-light';
+  setTheme: (theme: 'default' | 'graphite-dark' | 'seashore-light') => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -214,4 +218,10 @@ export const useAppStore = create<AppState>((set) => ({
   providerSettings: [],
   setUsageRecords: (records) => set({ usageRecords: records }),
   setProviderSettings: (settings) => set({ providerSettings: settings }),
+
+  theme: (localStorage.getItem('relay_theme') as any) || 'default',
+  setTheme: (theme) => {
+    localStorage.setItem('relay_theme', theme);
+    set({ theme });
+  },
 }));

@@ -7,6 +7,11 @@ import { WorkspaceLayout } from './layouts/WorkspaceLayout';
 import { LayoutDashboard, Code, Settings } from 'lucide-react';
 
 export const App: React.FC = () => {
+  const theme = useAppStore((state) => state.theme);
+  useEffect(() => {
+    document.body.className = `theme-${theme}`;
+  }, [theme]);
+
   const {
     currentView,
     setCurrentView,
