@@ -21,7 +21,9 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
     gemini_api_key: str | None = None
+    groq_api_key: str | None = None
     
+    groq_base_url: str = "https://api.groq.com/openai/v1"
     ollama_base_url: str = "http://localhost:11434"
     vllm_base_url: str = "http://localhost:8000/v1"
     lmstudio_base_url: str = "http://localhost:1234/v1"

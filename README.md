@@ -4,7 +4,7 @@ A local-first, provider-independent autonomous software development workstation 
 
 ## Key Features
 
-- **Multi-Model Provider Independence**: First-class support for Anthropic Claude, Google Gemini, OpenAI, Ollama, LM Studio, vLLM, and a comprehensive offline Mock Provider.
+- **Multi-Model Provider Independence**: First-class support for Anthropic Claude, Google Gemini, Groq, OpenAI, Ollama, LM Studio, vLLM, and a comprehensive offline Mock Provider.
 - **Mid-Task Provider Switching**: Switch models seamlessly during active tasks without losing conversation history, plan progress, tool results, or project state.
 - **Autonomous & Supervised Execution Modes**: Configure fine-grained approval policies for terminal commands, file deletions, and Git operations.
 - **Full Coding Workstation UI**:
@@ -78,6 +78,13 @@ version changed, or the data is damaged. API: `GET /api/projects/{id}/index` (st
 (`Reading backend/api/routes.py`, `Editing ...`, `Running pytest ...`). Tool calls are no longer printed one by one: each run of
 them collapses into a single row such as `Explored 6 · Edited 1 file · Ran 1 command` (click to expand, or use **Details** to show
 everything). Backend events: `progress`, `repo_scanned`, `provider_switched`.
+
+**Groq.** Add a `Groq` account in Settings (key starts with `gsk_`). Groq is OpenAI-compatible
+(`https://api.groq.com/openai/v1`), but its model list also contains speech-to-text, text-to-speech and prompt-guard
+classifier models that cannot chat. On save, Relay asks the key which models it can see (`GET /models`), drops the
+non-chat ones, and tests the best coding model first (`openai/gpt-oss-120b`, then `qwen/qwen3.8-27b`, then
+`openai/gpt-oss-20b`). Leave the model blank to auto-select, or use **Discover models for this key** to pick one.
+Models that answer `requires terms acceptance` need the Groq org admin to accept the terms in the Groq console first.
 
 **Quota / key handoff.** `backend/agent/provider_router.py` picks the API key for every model call:
 current key -> other keys of the same provider -> other providers (each in queue priority order).

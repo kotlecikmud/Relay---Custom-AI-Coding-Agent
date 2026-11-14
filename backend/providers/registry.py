@@ -8,8 +8,9 @@ from backend.providers.mock_provider import MockProvider
 from backend.providers.openai_provider import OpenAICompatibleProvider
 from backend.providers.anthropic_provider import AnthropicProvider
 from backend.providers.gemini_provider import GeminiProvider, DEFAULT_GEMINI_MODEL
+from backend.providers.groq_models import DEFAULT_GROQ_MODEL
 
-DEFAULT_PRIORITY = ["mock", "anthropic", "gemini", "openai", "local_qwen"]
+DEFAULT_PRIORITY = ["mock", "anthropic", "gemini", "groq", "openai", "local_qwen"]
 
 class ProviderRegistry:
     def __init__(self):
@@ -63,6 +64,13 @@ class ProviderRegistry:
                 base_url=base_url or "https://api.openai.com/v1",
                 default_model=default_model or "gpt-4o",
             )
+        elif name == "groq":
+            return OpenAICompatibleProvider(
+                provider_name="groq",
+                api_key=api_key or settings.groq_api_key,
+                base_url=base_url or settings.groq_base_url,
+                default_model=default_model or DEFAULT_GROQ_MODEL,
+            )
         elif name == "ollama":
             return OpenAICompatibleProvider(
                 provider_name="ollama",
@@ -96,7 +104,7 @@ class ProviderRegistry:
         # Unknown names must not silently turn into the mock provider
         raise ValueError(
             f"Unknown provider '{name}'. "
-            "Known: mock, anthropic, gemini, openai, ollama, vllm, lmstudio, local_qwen"
+            "Known: mock, anthropic, gemini, groq, openai, ollama, vllm, lmstudio, local_qwen"
         )
 
 provider_registry = ProviderRegistry()

@@ -35,6 +35,8 @@ class ProviderResponse(BaseModel):
     tool_calls: List[ToolCallRequest] = Field(default_factory=list)
     usage: UsageInfo = Field(default_factory=UsageInfo)
     finish_reason: Optional[str] = None
+    # Live per-key limits reported by the provider's response headers (x-ratelimit-*), when it sends them.
+    rate_limits: Optional[Dict[str, Any]] = None
 
 class StreamChunk(BaseModel):
     content_delta: str = ""

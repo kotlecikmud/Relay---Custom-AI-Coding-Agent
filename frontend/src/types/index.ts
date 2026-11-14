@@ -102,3 +102,96 @@ export interface LiveStatus {
   phase: 'scanning' | 'thinking' | 'tool' | 'switching' | 'waiting' | string;
   text: string;
 }
+
+export type ViewMode = 'editor' | 'diff' | 'modified_parts';
+export type CompareBase = 'ai' | 'git';
+
+/** A file open in the centre workspace. Each tab has its own view mode (editor / diff). */
+export interface OpenFile {
+  path: string;
+  content: string;          // what the editor / diff currently shows on the "modified" side
+  savedContent: string;     // what is on disk (used for the unsaved-changes dot)
+  baseContent?: string;     // diff baseline: the file as it was before the AI edited it (or when it was opened)
+  gitBase?: string | null;  // diff baseline: the file at Git HEAD ('' = new file, null = not a Git repository)
+  gitLoaded?: boolean;
+  compare?: CompareBase;    // which baseline the diff uses
+  isDirty?: boolean;
+  mode: ViewMode;
+  agentEdited?: boolean;
+  created?: boolean;
+  deleted?: boolean;
+}
+
+/** Sent by the backend (SSE `file_changed`) every time the agent writes, edits or deletes a file. */
+export interface FileChange {
+  path: string;
+  before: string;
+  after: string;
+  created: boolean;
+  deleted: boolean;
+}
+
+export interface GitFileVersions {
+  path: string;
+  is_git: boolean;
+  status: 'modified' | 'untracked' | 'deleted' | 'unchanged';
+  original: string;
+  current: string;
+  in_head: boolean;
+  exists: boolean;
+  binary: boolean;
+  too_large: boolean;
+}
+
+export interface RateWindow {
+  limit: number | null;
+  remaining: number | null;
+  reset?: string | null;
+}
+
+/** One API key of the fallback queue, with its own usage numbers. */
+export interface ProviderAccountInfo {
+  id: string;
+  provider_name: string;
+  label: string;
+  has_key: boolean;
+  base_url?: string | null;
+  default_model?: string | null;
+  priority_order: number;
+  enabled: boolean;
+  status: string;
+  rate_limit_reason?: string | null;
+  reset_at?: string | null;
+  tokens_used: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  requests: number;
+  tokens_24h: number;
+  last_used_at?: string | null;
+  models_used: { model: string; tokens: number; requests: number }[];
+  limits?: { requests?: RateWindow; tokens?: RateWindow; captured_at?: string; windows?: Record<string, string> } | null;
+  request_token_limit?: number | null;
+  quota_used_percent: number | null; // null = the provider has not told us a limit yet (never a made-up number)
+  quota_basis?: string | null;
+}
+
+export interface AccountModel {
+  id: string;
+  kind: 'chat' | 'other';
+  status: string;
+  note: string;
+  context_window?: number | null;
+  max_output?: number | null;
+  owned_by?: string | null;
+  tokens_used: number;
+  requests: number;
+}
+
+export interface AccountModelsResponse {
+  account_id: string;
+  provider_name: string;
+  current_model?: string | null;
+  cached: boolean;
+  fetched_at: string;
+  models: AccountModel[];
+}

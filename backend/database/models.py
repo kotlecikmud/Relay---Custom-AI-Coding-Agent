@@ -11,6 +11,8 @@ from sqlalchemy import (
     ForeignKey,
     JSON,
     create_engine,
+    inspect,
+    text,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from backend.config.settings import settings
@@ -159,6 +161,8 @@ class UsageRecord(Base):
     id = Column(String, primary_key=True, default=generate_uuid)
     session_id = Column(String, ForeignKey("sessions.id"), nullable=False)
     task_id = Column(String, ForeignKey("tasks.id"), nullable=True)
+    # Which API key (ProviderAccount) paid for this call. NULL on records made before per-key tracking existed.
+    account_id = Column(String, nullable=True, index=True)
     provider = Column(String(50), nullable=False)
     model = Column(String(100), nullable=False)
     is_simulated = Column(Boolean, default=False)
@@ -246,6 +250,8 @@ class ProviderAccount(Base):
     status = Column(String(50), default="available") # available, rate_limited, error
     rate_limit_reason = Column(Text, nullable=True)
     reset_at = Column(DateTime(timezone=True), nullable=True)
+    # Latest x-ratelimit-* snapshot the provider sent for this key: {"requests": {...}, "tokens": {...}, "captured_at": iso}
+    limits_info = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=get_utc_now)
     updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
 
@@ -258,8 +264,32 @@ engine = create_engine(
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+# Columns added after the first release. create_all() never alters an existing table, so these are added in place
+# (idempotent) - an existing database keeps all its data and simply gains the new columns on next start.
+_ADDED_COLUMNS = [
+    ("usage_records", "account_id", "VARCHAR"),
+    ("provider_accounts", "limits_info", "JSON"),
+]
+
+
+def _ensure_columns():
+    insp = inspect(engine)
+    tables = set(insp.get_table_names())
+    for table, column, ddl in _ADDED_COLUMNS:
+        if table not in tables:
+            continue
+        if column in {c["name"] for c in insp.get_columns(table)}:
+            continue
+        with engine.begin() as conn:
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+    if "usage_records" in tables:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_usage_records_account_id ON usage_records (account_id)"))
+
+
 def init_db():
     Base.metadata.create_all(bind=engine)
+    _ensure_columns()
 
 def get_db():
     db = SessionLocal()

@@ -254,6 +254,7 @@ class AgentLoop:
                 usage_rec = UsageRecordModel(
                     session_id=session.id,
                     task_id=task.id,
+                    account_id=route.account_id,   # which API key paid for this call (per-key token counters)
                     provider=current_provider_name,
                     model=used_model,
                     is_simulated=response.usage.is_simulated,
@@ -268,6 +269,8 @@ class AgentLoop:
 
                 # Broadcast usage update
                 await sse_manager.broadcast_event(session.id, "usage_update", {
+                    "account_id": route.account_id,
+                    "account_label": route.account_label,
                     "provider": current_provider_name,
                     "model": used_model,
                     "is_simulated": response.usage.is_simulated,
@@ -394,9 +397,10 @@ class AgentLoop:
                     try:
                         lookup_key = (tc.name, json.dumps(tc.arguments, sort_keys=True, default=str))
                         is_dupe = False
+                        file_change = None
                         if tc.name in WRITE_TOOLS:
                             seen_lookups.clear()  # the workspace changed, earlier lookups may now differ
-                            tool_result = await tool_executor.execute_tool(tc.name, tc.arguments)
+                            tool_result, file_change = await tool_executor.execute_tool_tracked(tc.name, tc.arguments)
                             counters["last_progress"] = task.iteration
                         elif lookup_key in seen_lookups and tc.name in ("search_files", "find_files", "list_dir", "read_file"):
                             is_dupe = True
@@ -440,6 +444,10 @@ class AgentLoop:
                         db.commit()
 
                         messages.append(ChatMessage(role="tool", content=model_output, tool_call_id=tc.id))
+
+                        if file_change:
+                            # The UI opens this file in the centre workspace as a diff tab
+                            await sse_manager.broadcast_event(session.id, "file_changed", {"task_id": task.id, "tool_name": tc.name, **file_change})
 
                         await sse_manager.broadcast_event(session.id, "tool_completed", {
                             "tool_call_id": tc.id,

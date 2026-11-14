@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { api } from '../services/api';
 import { AgentPromptPanel } from '../components/AgentPromptPanel';
+import { AccountModels } from '../components/AccountModels';
 import {
   Check,
   AlertCircle,
@@ -45,6 +46,7 @@ export const SettingsView: React.FC = () => {
 
   // Gemini model suggestions (curated list first, replaced by live discovery results)
   const [geminiModels, setGeminiModels] = useState<{ name: string; status: string; note: string }[]>([]);
+  const [groqModels, setGroqModels] = useState<{ name: string; status: string; note: string }[]>([]);
   const [discovering, setDiscovering] = useState(false);
 
   const STATUS_LABEL: Record<string, string> = {
@@ -54,6 +56,9 @@ export const SettingsView: React.FC = () => {
     unavailable_new_users: 'unavailable to new users',
     no_free_quota: 'no free quota (paid)',
     not_chat: 'not a chat model',
+    chat_ok: 'chat OK',
+    chat_limited: 'chat (specialised)',
+    needs_terms: 'org must accept terms first',
   };
 
   const handleDiscoverGemini = async (data: { api_key?: string; account_id?: string }) => {
@@ -73,6 +78,37 @@ export const SettingsView: React.FC = () => {
     }
   };
 
+  const handleDiscoverGroq = async (data: { api_key?: string; account_id?: string }) => {
+    setDiscovering(true);
+    try {
+      const res = await api.discoverGroqModels(data);
+      setGroqModels(res.models || []);
+      const ok = (res.models || []).filter((m: any) => m.status === 'chat_ok').length;
+      setStatusMsg({
+        type: 'success',
+        text: `Your Groq key can see ${(res.models || []).length} chat models (${ok} known good for coding). Pick one from the Model Identifier suggestions.`,
+      });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err.message || 'Could not list Groq models' });
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const handleUseModel = async (accountId: string, modelId: string) => {
+    try {
+      const res = await api.updateFallbackAccount(accountId, { default_model: modelId });
+      if (res.verified === false) {
+        setStatusMsg({ type: 'error', text: `Model ${modelId} did not pass the connection test: ${res.verification_error || 'unknown error'}` });
+      } else {
+        setStatusMsg({ type: 'success', text: res.verification_note || `Now using ${modelId} for this key.` });
+      }
+      await loadFallbackQueue();
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err.message || 'Could not change the model' });
+    }
+  };
+
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const migrationPollRef = useRef<any>(null);
 
@@ -81,6 +117,7 @@ export const SettingsView: React.FC = () => {
     loadWorkspacesDir();
     loadFallbackQueue();
     api.getGeminiKnownModels().then((r: any) => setGeminiModels(r.models || [])).catch(() => {});
+    api.getGroqKnownModels().then((r: any) => setGroqModels(r.models || [])).catch(() => {});
 
     return () => {
       if (migrationPollRef.current) clearInterval(migrationPollRef.current);
@@ -278,6 +315,16 @@ export const SettingsView: React.FC = () => {
           </option>
         ))}
       </datalist>
+      <datalist id="groq-model-suggestions">
+        {groqModels
+          .filter((m) => m.status !== 'not_chat' && m.status !== 'needs_terms')
+          .map((m) => (
+            <option key={m.name} value={m.name}>
+              {STATUS_LABEL[m.status] || m.status}
+              {m.note ? ` - ${m.note}` : ''}
+            </option>
+          ))}
+      </datalist>
       <div className="max-w-5xl mx-auto space-y-6">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Workstation Settings</h1>
@@ -361,7 +408,7 @@ export const SettingsView: React.FC = () => {
                 <div className="text-center py-10 border border-dashed border-slate-800 rounded-xl text-slate-500 text-xs">
                   <p>No fallback queue accounts configured yet.</p>
                   <p className="text-slate-600 mt-1">
-                    Add your accounts (OpenAI Account 1, Claude, Gemini, etc.) to start using AI models.
+                    Add your accounts (OpenAI Account 1, Claude, Gemini, Groq, etc.) to start using AI models.
                   </p>
                 </div>
               ) : (
@@ -369,8 +416,9 @@ export const SettingsView: React.FC = () => {
                   {fallbackAccounts.map((acc, idx) => (
                     <div
                       key={acc.id}
-                      className="flex items-center justify-between p-3.5 bg-slate-900/60 border border-slate-800 hover:border-slate-700 rounded-xl transition-all"
+                      className="bg-slate-900/60 border border-slate-800 hover:border-slate-700 rounded-xl transition-all"
                     >
+                    <div className="flex items-center justify-between p-3.5">
                       <div className="flex items-center gap-3">
                         <div className="flex flex-col gap-1 text-slate-500">
                           <button
@@ -406,24 +454,39 @@ export const SettingsView: React.FC = () => {
                           {acc.base_url && (
                             <p className="text-[11px] text-slate-500 font-mono mt-0.5">{acc.base_url}</p>
                           )}
-                          {/* Quota Used Progress Bar */}
-                          <div className="mt-1.5 flex items-center gap-2">
-                            <span className="text-[10px] font-mono text-slate-400">Quota Used:</span>
-                            <div className="w-32 bg-slate-800 h-1.5 rounded-full overflow-hidden border border-slate-700">
-                              <div
-                                className={`h-full rounded-full ${
-                                  (acc.quota_used_percent || 0) > 85
-                                    ? 'bg-red-500'
-                                    : (acc.quota_used_percent || 0) > 60
-                                    ? 'bg-amber-500'
-                                    : 'bg-indigo-500'
-                                }`}
-                                style={{ width: `${acc.quota_used_percent || 15}%` }}
-                              />
-                            </div>
-                            <span className="text-[10px] font-mono text-slate-300">
-                              {acc.quota_used_percent || 15}%
+                          {/* Real per-key usage: only what this key actually spent / what the provider reported */}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-mono text-slate-400">
+                            <span title={`${(acc.prompt_tokens || 0).toLocaleString()} prompt + ${(acc.completion_tokens || 0).toLocaleString()} completion`}>
+                              Tokens used: <span className="text-slate-200">{(acc.tokens_used || 0).toLocaleString()}</span>
                             </span>
+                            <span>
+                              last 24h: <span className="text-slate-200">{(acc.tokens_24h || 0).toLocaleString()}</span>
+                            </span>
+                            <span>
+                              requests: <span className="text-slate-200">{(acc.requests || 0).toLocaleString()}</span>
+                            </span>
+                            {acc.request_token_limit ? (
+                              <span className="text-amber-400/80">max {acc.request_token_limit.toLocaleString()} tokens/request</span>
+                            ) : null}
+                          </div>
+                          <div className="mt-1 flex items-center gap-2">
+                            {acc.quota_used_percent !== null && acc.quota_used_percent !== undefined ? (
+                              <>
+                                <span className="text-[10px] font-mono text-slate-400">Limit used:</span>
+                                <div className="w-32 bg-slate-800 h-1.5 rounded-full overflow-hidden border border-slate-700">
+                                  <div
+                                    className={`h-full rounded-full ${
+                                      acc.quota_used_percent > 85 ? 'bg-red-500' : acc.quota_used_percent > 60 ? 'bg-amber-500' : 'bg-indigo-500'
+                                    }`}
+                                    style={{ width: `${acc.quota_used_percent}%` }}
+                                  />
+                                </div>
+                                <span className="text-[10px] font-mono text-slate-300">{acc.quota_used_percent}%</span>
+                                {acc.quota_basis && <span className="text-[10px] text-slate-500">({acc.quota_basis})</span>}
+                              </>
+                            ) : (
+                              <span className="text-[10px] text-slate-500">Limit: not reported by the provider yet (appears after the first request)</span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -482,6 +545,8 @@ export const SettingsView: React.FC = () => {
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
+                    </div>
+                    <AccountModels account={acc} onUseModel={handleUseModel} />
                     </div>
                   ))}
                 </div>
@@ -665,6 +730,7 @@ export const SettingsView: React.FC = () => {
                   <option value="openai">OpenAI ChatGPT</option>
                   <option value="anthropic">Anthropic Claude</option>
                   <option value="gemini">Google Gemini</option>
+                  <option value="groq">Groq</option>
                   <option value="mock">Mock Engine</option>
                   <option value="local_qwen">Local Qwen (Ollama)</option>
                   <option value="vllm">vLLM</option>
@@ -690,7 +756,7 @@ export const SettingsView: React.FC = () => {
                   type="password"
                   value={newAccKey}
                   onChange={(e) => setNewAccKey(e.target.value)}
-                  placeholder="sk-..."
+                  placeholder={newAccProvider === 'groq' ? 'gsk_...' : 'sk-...'}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-indigo-500"
                 />
               </div>
@@ -701,7 +767,7 @@ export const SettingsView: React.FC = () => {
                   type="text"
                   value={newAccBaseUrl}
                   onChange={(e) => setNewAccBaseUrl(e.target.value)}
-                  placeholder="https://api.openai.com/v1"
+                  placeholder={newAccProvider === 'groq' ? 'https://api.groq.com/openai/v1' : 'https://api.openai.com/v1'}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-indigo-500"
                 />
               </div>
@@ -713,19 +779,35 @@ export const SettingsView: React.FC = () => {
                 <input
                   type="text"
                   value={newAccModel}
-                  list={newAccProvider === 'gemini' ? 'gemini-model-suggestions' : undefined}
+                  list={
+                    newAccProvider === 'gemini'
+                      ? 'gemini-model-suggestions'
+                      : newAccProvider === 'groq'
+                        ? 'groq-model-suggestions'
+                        : undefined
+                  }
                   onChange={(e) => setNewAccModel(e.target.value)}
-                  placeholder="e.g. gpt-4o, claude-3-5-sonnet, gemini-flash-latest"
+                  placeholder="e.g. gpt-4o, claude-3-5-sonnet, gemini-flash-latest, openai/gpt-oss-120b"
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-indigo-500"
                 />
                 <p className="text-[10px] text-slate-500 mt-0.5">
-                  Leave blank to automatically use (and, for Gemini, auto-detect) a working model for this provider.
+                  Leave blank to automatically use (and, for Gemini and Groq, auto-detect) a working model for this provider.
                 </p>
                 {newAccProvider === 'gemini' && (
                   <button
                     type="button"
                     disabled={discovering}
                     onClick={() => handleDiscoverGemini({ api_key: newAccKey.trim() || undefined })}
+                    className="mt-2 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700 text-indigo-300 hover:bg-indigo-950/40 disabled:opacity-50"
+                  >
+                    {discovering ? 'Discovering...' : 'Discover models for this key'}
+                  </button>
+                )}
+                {newAccProvider === 'groq' && (
+                  <button
+                    type="button"
+                    disabled={discovering}
+                    onClick={() => handleDiscoverGroq({ api_key: newAccKey.trim() || undefined })}
                     className="mt-2 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700 text-indigo-300 hover:bg-indigo-950/40 disabled:opacity-50"
                   >
                     {discovering ? 'Discovering...' : 'Discover models for this key'}
@@ -813,9 +895,15 @@ export const SettingsView: React.FC = () => {
                 <input
                   type="text"
                   value={editModel}
-                  list={editingAccount?.provider_name === 'gemini' ? 'gemini-model-suggestions' : undefined}
+                  list={
+                    editingAccount?.provider_name === 'gemini'
+                      ? 'gemini-model-suggestions'
+                      : editingAccount?.provider_name === 'groq'
+                        ? 'groq-model-suggestions'
+                        : undefined
+                  }
                   onChange={(e) => setEditModel(e.target.value)}
-                  placeholder="e.g. gpt-4o, claude-3-5-sonnet, gemini-flash-latest"
+                  placeholder="e.g. gpt-4o, claude-3-5-sonnet, gemini-flash-latest, openai/gpt-oss-120b"
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-indigo-500"
                 />
               
@@ -825,6 +913,21 @@ export const SettingsView: React.FC = () => {
                     disabled={discovering}
                     onClick={() =>
                       handleDiscoverGemini({
+                        api_key: editKey.trim() || undefined,
+                        account_id: editKey.trim() ? undefined : editingAccount.id,
+                      })
+                    }
+                    className="mt-2 text-[11px] px-2.5 py-1 rounded-lg border border-slate-700 text-indigo-300 hover:bg-indigo-950/40 disabled:opacity-50"
+                  >
+                    {discovering ? 'Discovering...' : 'Discover models for this key'}
+                  </button>
+                )}
+                {editingAccount?.provider_name === 'groq' && (
+                  <button
+                    type="button"
+                    disabled={discovering}
+                    onClick={() =>
+                      handleDiscoverGroq({
                         api_key: editKey.trim() || undefined,
                         account_id: editKey.trim() ? undefined : editingAccount.id,
                       })

@@ -138,6 +138,10 @@ export const api = {
     const res = await fetch(`${API_BASE}/projects/${projectId}/git/diff?cached=${cached}`);
     return res.json();
   },
+  async getGitFile(projectId: string, filepath: string) {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/git/file?filepath=${encodeURIComponent(filepath)}`);
+    return parseOrThrow(res);
+  },
   async getGitLog(projectId: string) {
     const res = await fetch(`${API_BASE}/projects/${projectId}/git/log`);
     return res.json();
@@ -254,12 +258,28 @@ export const api = {
     });
     return parseOrThrow(res);
   },
+  async getAccountModels(accountId: string, refresh: boolean = false) {
+    const res = await fetch(`${API_BASE}/settings/fallback-queue/accounts/${accountId}/models?refresh=${refresh}`);
+    return parseOrThrow(res);
+  },
   async getGeminiKnownModels() {
     const res = await fetch(`${API_BASE}/providers/gemini/models`);
     return parseOrThrow(res);
   },
   async discoverGeminiModels(data: { api_key?: string; account_id?: string }) {
     const res = await fetch(`${API_BASE}/providers/gemini/discover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
+  async getGroqKnownModels() {
+    const res = await fetch(`${API_BASE}/providers/groq/models`);
+    return parseOrThrow(res);
+  },
+  async discoverGroqModels(data: { api_key?: string; account_id?: string }) {
+    const res = await fetch(`${API_BASE}/providers/groq/discover`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),

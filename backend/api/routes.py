@@ -34,6 +34,7 @@ from backend.api.schemas import (
     ProviderAccountUpdateRequest,
     FallbackQueueReorderRequest,
     GeminiDiscoverRequest,
+    GroqDiscoverRequest,
 )
 from backend.context.project_detector import ProjectDetector
 from backend.context.manager import AgentPromptSettings, PROMPT_SECTION_DEFAULTS
@@ -51,7 +52,11 @@ from backend.providers.gemini_models import (
     discover_text_models,
     annotate as annotate_gemini_models,
 )
+from backend.providers import groq_models
 from backend.database.models import ProviderAccount
+from backend.providers import model_catalog
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import and_, or_
 import shutil
 import uuid
 import asyncio
@@ -618,7 +623,7 @@ def read_project_file(project_id: str, filepath: str, db: DBSession = Depends(ge
     if not proj:
         raise HTTPException(status_code=404, detail="Project not found")
     fs = FilesystemTools(Path(proj.path))
-    return fs.read_file(filepath=filepath)
+    return fs.read_file(filepath=filepath, max_lines=10_000_000)
 
 @router.post("/projects/{project_id}/file")
 def save_project_file(project_id: str, req: FileSaveRequest, db: DBSession = Depends(get_db)):
@@ -642,6 +647,17 @@ def get_git_diff(project_id: str, cached: bool = False, db: DBSession = Depends(
     if not proj:
         raise HTTPException(status_code=404, detail="Project not found")
     return {"diff": GitManager.get_diff(Path(proj.path), cached=cached)}
+
+@router.get("/projects/{project_id}/git/file")
+def get_git_file(project_id: str, filepath: str, db: DBSession = Depends(get_db)):
+    """A file as committed (HEAD) next to the file on disk - what the Git tab opens in the diff view."""
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        return GitManager.get_file_versions(Path(proj.path), filepath)
+    except PermissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 @router.get("/projects/{project_id}/git/log")
 def get_git_log(project_id: str, db: DBSession = Depends(get_db)):
@@ -749,18 +765,98 @@ def cancel_migration():
     return {"status": "cancel_requested"}
 
 # --- Global Fallback Queue & Provider Accounts ---
+def _aware(dt):
+    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _usage_filter(acc: ProviderAccount, accounts: list):
+    """Usage rows that belong to one API key. Rows from before per-key tracking have no account_id; they are only
+    attributed to a key when it is the single key of its provider (otherwise we cannot know whose they were)."""
+    mine = UsageRecord.account_id == acc.id
+    sole = sum(1 for a in accounts if a.provider_name == acc.provider_name) == 1
+    if sole:
+        return or_(mine, and_(UsageRecord.account_id.is_(None), UsageRecord.provider == acc.provider_name))
+    return mine
+
+
+def _limit_percent(acc: ProviderAccount):
+    """
+    How much of this key's real limit is used, or (None, None) when the provider told us nothing usable.
+    Never invented: it comes from the provider's own x-ratelimit-* headers (Groq, OpenAI) or from a limit that was hit.
+    """
+    now = datetime.now(timezone.utc)
+    if acc.status == "rate_limited" and acc.reset_at:
+        return 100, "limit reached - waiting for reset"
+    info = acc.limits_info or {}
+    try:
+        captured = _aware(datetime.fromisoformat(info["captured_at"]))
+    except Exception:
+        return None, None
+    age = (now - captured).total_seconds()
+    windows = info.get("windows") or {}
+    best, basis = None, None
+    for kind, noun in (("requests", "requests"), ("tokens", "tokens")):
+        w = info.get(kind) or {}
+        limit, remaining = w.get("limit"), w.get("remaining")
+        if not limit or remaining is None:
+            continue
+        window = windows.get(kind) or ("minute" if kind == "tokens" else None)
+        if window == "minute" and age > 70:      # a per-minute window refills: an old snapshot says nothing about now
+            continue
+        if window == "day" and age > 86400:
+            continue
+        pct = max(0, min(100, round(100 * (1 - remaining / limit))))
+        if best is None or pct > best:
+            best = pct
+            used = int(limit - remaining)
+            per = f" per {window}" if window else ""
+            basis = f"{noun}{per}: {used:,} of {int(limit):,} used"
+    return best, basis
+
+
+def _account_stats(db: DBSession, acc: ProviderAccount, accounts: list) -> dict:
+    rows = db.query(
+        UsageRecord.model, UsageRecord.prompt_tokens, UsageRecord.completion_tokens,
+        UsageRecord.total_tokens, UsageRecord.created_at,
+    ).filter(_usage_filter(acc, accounts)).all()
+    day_ago = datetime.now(timezone.utc) - timedelta(hours=24)
+    prompt = completion = total = last_24h = 0
+    last_used = None
+    per_model: dict = {}
+    for model, p_tok, c_tok, t_tok, created in rows:
+        tokens = max((p_tok or 0) + (c_tok or 0), t_tok or 0)
+        prompt += p_tok or 0
+        completion += c_tok or 0
+        total += tokens
+        created = _aware(created)
+        if created and created >= day_ago:
+            last_24h += tokens
+        if created and (last_used is None or created > last_used):
+            last_used = created
+        m = per_model.setdefault(model, {"model": model, "tokens": 0, "requests": 0})
+        m["tokens"] += tokens
+        m["requests"] += 1
+    percent, basis = _limit_percent(acc)
+    return {
+        "tokens_used": total,
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "requests": len(rows),
+        "tokens_24h": last_24h,
+        "last_used_at": last_used.isoformat() if last_used else None,
+        "models_used": sorted(per_model.values(), key=lambda m: -m["tokens"]),
+        "limits": acc.limits_info or None,
+        "request_token_limit": fallback_queue_manager.get_request_limit(acc.id, acc.default_model),
+        "quota_used_percent": percent,     # None = unknown (no limit info from the provider yet)
+        "quota_basis": basis,
+    }
+
+
 @router.get("/settings/fallback-queue")
 def get_fallback_queue(db: DBSession = Depends(get_db)):
     accounts = fallback_queue_manager.get_accounts(db)
     result = []
     for acc in accounts:
-        usage_records = db.query(UsageRecord).filter(UsageRecord.provider == acc.provider_name).all()
-        total_tokens = sum((u.prompt_tokens or 0) + (u.completion_tokens or 0) for u in usage_records)
-        quota_limit = 100000
-        quota_used_percent = min(100, int((total_tokens / quota_limit) * 100))
-        if total_tokens > 0 and quota_used_percent == 0:
-            quota_used_percent = 1
-
         result.append({
             "id": acc.id,
             "provider_name": acc.provider_name,
@@ -773,10 +869,42 @@ def get_fallback_queue(db: DBSession = Depends(get_db)):
             "status": acc.status,
             "rate_limit_reason": acc.rate_limit_reason,
             "reset_at": acc.reset_at.isoformat() if acc.reset_at else None,
-            "tokens_used": total_tokens,
-            "quota_used_percent": quota_used_percent,
+            **_account_stats(db, acc, accounts),
         })
     return result
+
+
+@router.get("/settings/fallback-queue/accounts/{account_id}/models")
+async def get_account_models(account_id: str, refresh: bool = Query(False), db: DBSession = Depends(get_db)):
+    """Every model ID this one API key can use (live from the provider), plus how many tokens this key spent on each."""
+    acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+    api_key = None
+    if acc.encrypted_api_key:
+        try:
+            api_key = security_manager.decrypt_secret(acc.encrypted_api_key)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Could not decrypt the saved key; re-enter it.")
+    try:
+        listing = await model_catalog.list_models(acc.id, acc.provider_name, api_key, acc.base_url, refresh=refresh)
+    except PermissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    accounts = fallback_queue_manager.get_accounts(db, refresh_availability=False)
+    usage = {m["model"]: m for m in _account_stats(db, acc, accounts)["models_used"]}
+    models = [{**m, "tokens_used": usage.get(m["id"], {}).get("tokens", 0), "requests": usage.get(m["id"], {}).get("requests", 0)} for m in listing["models"]]
+    return {
+        "account_id": acc.id,
+        "provider_name": acc.provider_name,
+        "current_model": acc.default_model,
+        "cached": listing["cached"],
+        "fetched_at": datetime.fromtimestamp(listing["fetched_at"], timezone.utc).isoformat(),
+        "models": models,
+    }
 
 def _verification_payload(result: dict) -> dict:
     return {
@@ -801,6 +929,7 @@ async def create_fallback_account(req: ProviderAccountCreateRequest, db: DBSessi
             default_model = "gpt-4o"
         elif provider_lower == "anthropic":
             default_model = "claude-3-5-sonnet-20241022"
+        # groq: left empty on purpose, like Gemini - verification picks a model this key can really use
         elif provider_lower in ("ollama", "local_qwen"):
             default_model = "qwen2.5-coder:latest"
         elif provider_lower == "vllm":
@@ -889,7 +1018,7 @@ def get_provider_settings(db: DBSession = Depends(get_db)):
     accounts = fallback_queue_manager.get_accounts(db)
     result = []
     # All known providers
-    all_names = ["mock", "anthropic", "gemini", "openai", "ollama", "lmstudio", "vllm", "local_qwen"]
+    all_names = ["mock", "anthropic", "gemini", "groq", "openai", "ollama", "lmstudio", "vllm", "local_qwen"]
     for name in all_names:
         acc = next((a for a in accounts if a.provider_name == name and a.enabled), None)
         result.append({
@@ -965,3 +1094,37 @@ async def discover_gemini_models(req: GeminiDiscoverRequest, db: DBSession = Dep
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     return {"models": annotate_gemini_models(names), "verified_on": GEMINI_MODELS_VERIFIED_ON}
+
+# --- Groq model catalog / discovery ---
+@router.get("/providers/groq/models")
+def get_groq_known_models():
+    """Curated list of Groq models with known chat status (from a real key probe)."""
+    return {"models": groq_models.KNOWN_GROQ_MODELS, "verified_on": groq_models.VERIFIED_ON}
+
+@router.post("/providers/groq/discover")
+async def discover_groq_models(req: GroqDiscoverRequest, db: DBSession = Depends(get_db)):
+    """
+    Ask Groq which chat models a key can see. Uses the typed api_key, or the saved key of
+    account_id. Speech / TTS / classifier models are filtered out; the rest are annotated.
+    """
+    api_key = (req.api_key or "").strip()
+    base_url = req.base_url
+    if not api_key and req.account_id:
+        acc = db.query(ProviderAccount).filter(ProviderAccount.id == req.account_id).first()
+        if not acc:
+            raise HTTPException(status_code=404, detail="Account not found")
+        if acc.encrypted_api_key:
+            try:
+                api_key = security_manager.decrypt_secret(acc.encrypted_api_key)
+            except Exception:
+                raise HTTPException(status_code=400, detail="Could not decrypt the saved key; re-enter it.")
+        base_url = base_url or acc.base_url
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Enter an API key first (or pick a saved account).")
+    try:
+        names = await groq_models.discover_text_models(api_key, base_url)
+    except PermissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return {"models": groq_models.annotate(names), "verified_on": groq_models.VERIFIED_ON}

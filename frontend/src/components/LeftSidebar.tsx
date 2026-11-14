@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useAppStore } from '../stores/useAppStore';
 import { api } from '../services/api';
-import { Folder, FileCode, ChevronRight, ChevronDown, GitBranch, Plus, MessageSquare, Trash2 } from 'lucide-react';
+import { Folder, FileCode, ChevronRight, ChevronDown, GitBranch, Plus, MessageSquare, Trash2, RefreshCw } from 'lucide-react';
 import type { FileItem } from '../types';
 
 export const LeftSidebar: React.FC = () => {
@@ -12,6 +12,8 @@ export const LeftSidebar: React.FC = () => {
     fileTree,
     gitStatus,
     openFile,
+    setGitBase,
+    setGitStatus,
     setActiveSession,
     setSessions,
   } = useAppStore();
@@ -42,6 +44,38 @@ export const LeftSidebar: React.FC = () => {
       }
     }
   };
+
+  // Git tab: open a changed file in the centre workspace as a diff against the last commit
+  const handleGitFileClick = async (path: string) => {
+    if (!activeProject) return;
+    try {
+      const res = await api.getGitFile(activeProject.id, path);
+      if (res.binary || res.too_large) {
+        alert(`${path} is a binary or very large file; it cannot be shown as a text diff.`);
+        return;
+      }
+      openFile(path, res.current, 'diff', undefined, { deleted: !res.exists });
+      setGitBase(path, res.is_git ? (res.in_head ? res.original : '') : null);
+    } catch (err) {
+      console.error('Failed to open git file', err);
+      alert(`Could not open ${path}: ${err instanceof Error ? err.message : err}`);
+    }
+  };
+
+  const refreshGit = () => {
+    if (activeProject) api.getGitStatus(activeProject.id).then(setGitStatus).catch(() => {});
+  };
+
+  const GitFileRow: React.FC<{ path: string; marker: string; color: string }> = ({ path, marker, color }) => (
+    <button
+      onClick={() => handleGitFileClick(path)}
+      title={`Open ${path} as a diff`}
+      className="w-full flex items-center gap-1.5 text-left font-mono text-[11px] py-0.5 px-1 rounded hover:bg-slate-900 cursor-pointer"
+    >
+      <span className={`${color} w-3 shrink-0`}>{marker}</span>
+      <span className={`${color} truncate`}>{path}</span>
+    </button>
+  );
 
   const renderTree = (items: FileItem[], depth = 0) => {
     return items.map((item) => (
@@ -104,13 +138,16 @@ export const LeftSidebar: React.FC = () => {
             </div>
 
             <div>
-              <span className="text-slate-500 uppercase font-semibold text-[10px]">Changed Files</span>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 uppercase font-semibold text-[10px]">Changed Files</span>
+                <button onClick={refreshGit} className="text-slate-500 hover:text-slate-200 p-0.5" title="Refresh">
+                  <RefreshCw className="w-3 h-3" />
+                </button>
+              </div>
               {gitStatus?.modified && gitStatus.modified.length > 0 ? (
-                <div className="mt-1 space-y-1">
+                <div className="mt-1 space-y-0.5">
                   {gitStatus.modified.map((f) => (
-                    <div key={f} className="text-amber-400 truncate font-mono text-[11px]">
-                      M {f}
-                    </div>
+                    <GitFileRow key={f} path={f} marker="M" color="text-amber-400" />
                   ))}
                 </div>
               ) : (
@@ -118,14 +155,25 @@ export const LeftSidebar: React.FC = () => {
               )}
             </div>
 
+            {gitStatus?.staged && gitStatus.staged.filter((f) => !gitStatus.modified?.includes(f)).length > 0 && (
+              <div>
+                <span className="text-slate-500 uppercase font-semibold text-[10px]">Staged Files</span>
+                <div className="mt-1 space-y-0.5">
+                  {gitStatus.staged
+                    .filter((f) => !gitStatus.modified?.includes(f))
+                    .map((f) => (
+                      <GitFileRow key={f} path={f} marker="S" color="text-sky-400" />
+                    ))}
+                </div>
+              </div>
+            )}
+
             {gitStatus?.untracked && gitStatus.untracked.length > 0 && (
               <div>
                 <span className="text-slate-500 uppercase font-semibold text-[10px]">Untracked Files</span>
-                <div className="mt-1 space-y-1">
+                <div className="mt-1 space-y-0.5">
                   {gitStatus.untracked.map((f) => (
-                    <div key={f} className="text-emerald-400 truncate font-mono text-[11px]">
-                      ? {f}
-                    </div>
+                    <GitFileRow key={f} path={f} marker="?" color="text-emerald-400" />
                   ))}
                 </div>
               </div>

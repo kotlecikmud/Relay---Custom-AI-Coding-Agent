@@ -19,6 +19,10 @@ export const WorkspaceLayout: React.FC = () => {
     setLiveStatus,
     setActiveSession,
     setSessions,
+    applyAgentChange,
+    invalidateGitBases,
+    setActiveAccountId,
+    bumpAccounts,
   } = useAppStore();
 
   // Load project sessions, files & git status
@@ -62,6 +66,7 @@ export const WorkspaceLayout: React.FC = () => {
   useEffect(() => {
     if (!activeSession) return;
 
+    setActiveAccountId(null);
     api.getSession(activeSession.id).then((res) => {
       setMessages(res.messages || []);
       if (res.tasks && res.tasks.length > 0) {
@@ -131,11 +136,31 @@ export const WorkspaceLayout: React.FC = () => {
       if (current && current.id === activeSession.id && data.to) {
         setActiveSession({ ...current, provider: data.to });
       }
+      if (data.account_id) setActiveAccountId(data.account_id);
+      bumpAccounts();
     });
+
+    // The agent wrote / edited / deleted a file: open it in the centre workspace as a diff tab
+    eventSource.addEventListener('file_changed', (e) => {
+      applyAgentChange(JSON.parse(e.data));
+    });
+
+    // Per-key token counters: remember which API key served the call, then re-read the key list
+    eventSource.addEventListener('usage_update', (e) => {
+      const data = JSON.parse(e.data);
+      if (data.account_id) setActiveAccountId(data.account_id);
+      bumpAccounts();
+    });
+    ['account_rate_limited', 'account_error'].forEach((name) =>
+      eventSource.addEventListener(name, () => bumpAccounts())
+    );
 
     eventSource.addEventListener('task_status', (e) => {
       const data = JSON.parse(e.data);
-      if (['Completed', 'Failed', 'Cancelled'].includes(data.status)) setLiveStatus(null);
+      if (['Completed', 'Failed', 'Cancelled'].includes(data.status)) {
+        setLiveStatus(null);
+        bumpAccounts();
+      }
       const patch: Record<string, any> = { status: data.status };
       if (data.summary !== undefined) patch.result_summary = data.summary;
       if (data.error) patch.error_message = data.error;
@@ -147,7 +172,13 @@ export const WorkspaceLayout: React.FC = () => {
       setPendingApproval(data);
     });
 
-    eventSource.addEventListener('tool_completed', () => {
+    eventSource.addEventListener('tool_completed', (e) => {
+      // A commit moves Git HEAD, so open diffs must re-read their baseline
+      try {
+        if (JSON.parse(e.data).tool_name === 'git_commit') invalidateGitBases();
+      } catch {
+        /* ignore malformed event */
+      }
       // Refresh files and git status on tool completions
       if (activeProject) {
         api.getFiles(activeProject.id).then((res) => setFileTree(res.tree || []));

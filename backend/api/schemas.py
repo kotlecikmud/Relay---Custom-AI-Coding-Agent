@@ -53,6 +53,9 @@ class GeminiDiscoverRequest(BaseModel):
     account_id: Optional[str] = None
     base_url: Optional[str] = None
 
+class GroqDiscoverRequest(GeminiDiscoverRequest):
+    pass
+
 class SessionCreateRequest(BaseModel):
     project_id: Optional[str] = None
     title: Optional[str] = "New Session"

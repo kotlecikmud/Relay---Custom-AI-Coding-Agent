@@ -81,6 +81,64 @@ class GitManager:
             return repo.git.diff()
         return repo.git.diff()
 
+    MAX_VERSION_BYTES = 2_000_000
+
+    @staticmethod
+    def get_file_versions(path: Path, filepath: str) -> Dict[str, Any]:
+        """
+        {"original": text at HEAD ("" when new/untracked), "current": text on disk ("" when deleted),
+         "status": modified | untracked | deleted | unchanged, "is_git": bool, "binary": bool, "too_large": bool}.
+        Line endings are normalised to \\n so a CRLF checkout does not show every line as changed.
+        """
+        root = Path(path).resolve()
+        target = (root / filepath).resolve()
+        try:
+            rel = target.relative_to(root).as_posix()
+        except ValueError:
+            raise PermissionError("Path is outside the workspace.")
+
+        def clean(data: bytes):
+            if b"\0" in data[:8192]:
+                return None
+            return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+        on_disk = target.is_file()
+        current, binary, too_large = "", False, False
+        if on_disk:
+            if target.stat().st_size > GitManager.MAX_VERSION_BYTES:
+                too_large = True
+            else:
+                text = clean(target.read_bytes())
+                binary = text is None
+                current = text or ""
+
+        original, in_head = "", False
+        is_git = GitManager.is_git_repo(root)
+        if is_git:
+            repo = git.Repo(root)
+            if repo.head.is_valid():
+                try:
+                    blob = repo.head.commit.tree / rel
+                    if blob.size <= GitManager.MAX_VERSION_BYTES:
+                        text = clean(blob.data_stream.read())
+                        binary = binary or text is None
+                        original = text or ""
+                    else:
+                        too_large = True
+                    in_head = True
+                except KeyError:
+                    in_head = False
+        if not on_disk:
+            status = "deleted"
+        elif not in_head:
+            status = "untracked"
+        else:
+            status = "unchanged" if original == current else "modified"
+        return {
+            "path": rel, "is_git": is_git, "status": status, "original": original, "current": current,
+            "in_head": in_head, "exists": on_disk, "binary": binary, "too_large": too_large,
+        }
+
     @staticmethod
     def get_log(path: Path, max_count: int = 15) -> List[Dict[str, Any]]:
         if not GitManager.is_git_repo(path):

@@ -12,9 +12,34 @@ from backend.providers.base import (
     ToolCallRequest,
 )
 
+def _num(value: Any) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_rate_limit_headers(headers: Any) -> Optional[Dict[str, Any]]:
+    """
+    x-ratelimit-limit-requests / -tokens, x-ratelimit-remaining-*, x-ratelimit-reset-* (Groq, OpenAI).
+    Groq: requests are per DAY, tokens per MINUTE. Returns None if the provider sent none of them.
+    """
+    if not headers:
+        return None
+    low = {str(k).lower(): v for k, v in dict(headers).items()}
+    out: Dict[str, Any] = {}
+    for kind in ("requests", "tokens"):
+        limit = _num(low.get(f"x-ratelimit-limit-{kind}"))
+        remaining = _num(low.get(f"x-ratelimit-remaining-{kind}"))
+        if limit is None and remaining is None:
+            continue
+        out[kind] = {"limit": limit, "remaining": remaining, "reset": low.get(f"x-ratelimit-reset-{kind}")}
+    return out or None
+
+
 class OpenAICompatibleProvider(BaseProvider):
     """
-    Adapter for OpenAI, Ollama (/v1), LM Studio (/v1), and vLLM (/v1).
+    Adapter for OpenAI, Groq, Ollama (/v1), LM Studio (/v1), and vLLM (/v1).
     """
     def __init__(
         self,
@@ -89,7 +114,7 @@ class OpenAICompatibleProvider(BaseProvider):
         if not self.api_key:
             raise PermissionError(
                 f"{self.provider_name} API key is not configured. "
-                "Set it in .env (OPENAI_API_KEY) or in the app settings."
+                f"Set it in .env ({self.provider_name.upper()}_API_KEY) or in the app settings."
             )
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -113,6 +138,7 @@ class OpenAICompatibleProvider(BaseProvider):
             if response.status_code != 200:
                 raise_for_http_error(self.provider_name, response.status_code, response.text, response.headers)
             data = response.json()
+            rate_limits = parse_rate_limit_headers(response.headers)
 
         choice = data["choices"][0]
         content = choice["message"].get("content") or ""
@@ -140,6 +166,7 @@ class OpenAICompatibleProvider(BaseProvider):
             tool_calls=tool_calls,
             usage=usage,
             finish_reason=choice.get("finish_reason", "stop"),
+            rate_limits=rate_limits,
         )
 
     async def chat_stream(

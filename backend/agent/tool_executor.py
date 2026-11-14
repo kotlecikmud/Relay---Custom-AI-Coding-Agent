@@ -195,6 +195,49 @@ class ToolExecutor:
             return tool_name in ["run_terminal", "delete_file", "git_commit"]
         return False
 
+    # Files bigger than this are not streamed to the browser for the diff view (the edit itself still happens).
+    MAX_DIFF_BYTES = 1_500_000
+    CHANGE_TOOLS = ("write_file", "edit_file", "delete_file")
+
+    def _snapshot_text(self, filepath: str):
+        """Current text of a workspace file: str, None if it does not exist / is a directory, False if not viewable."""
+        try:
+            target = self.fs._resolve(filepath)
+            if not target.is_file():
+                return None
+            if target.stat().st_size > self.MAX_DIFF_BYTES:
+                return False
+            data = target.read_bytes()
+            if b"\0" in data[:8192]:
+                return False
+            return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        except Exception:
+            return False
+
+    async def execute_tool_tracked(self, tool_name: str, args: Dict[str, Any]):
+        """
+        Runs a tool like execute_tool and, for write/edit/delete, also returns the file's content before and after
+        so the UI can open it in a diff tab. The snapshot travels in a side channel (never in the tool result), so it
+        is not stored with the result and does not eat the model's context.
+        Returns (result, change) where change is None or {path, before, after, created, deleted}.
+        """
+        if tool_name not in self.CHANGE_TOOLS or not args.get("filepath"):
+            return await self.execute_tool(tool_name, args), None
+        filepath = args["filepath"]
+        before = await asyncio.to_thread(self._snapshot_text, filepath)
+        result = await self.execute_tool(tool_name, args)
+        after = await asyncio.to_thread(self._snapshot_text, filepath)
+        if before is False or after is False or (before is None and after is None):
+            return result, None   # binary / huge / a directory: nothing sensible to diff
+        change = {
+            "path": str(result.get("path") or filepath).replace("\\", "/") if isinstance(result, dict) else filepath,
+            "before": before or "",
+            "after": after or "",
+            "created": before is None,
+            "deleted": after is None,
+        }
+        return result, change
+
     async def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """File/search/git work is blocking (subprocess, disk walks): run it in a worker thread so a slow search on a
         big repo can never freeze the server, the event stream or the UI."""

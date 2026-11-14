@@ -17,6 +17,8 @@ from backend.providers.gemini_provider import (
     DEFAULT_GEMINI_MODEL,
 )
 from backend.providers.gemini_models import discover_text_models, order_candidates
+from backend.providers import groq_models
+from backend.providers.errors import classify_error
 
 VERIFY_PROMPT = "what is 2+2"
 VERIFY_TIMEOUT_SECONDS = 25  # per model attempt
@@ -33,6 +35,36 @@ def get_utc_now():
     return datetime.now(timezone.utc)
 
 class FallbackQueueManager:
+    # Per-request token limits learned from "Request too large" errors, keyed by "<account id>:<model>".
+    # In memory on purpose: plans change (free -> paid), so a restart simply re-learns the limit with one cheap call.
+    request_token_limits: Dict[str, int] = {}
+
+    @staticmethod
+    def limit_key(account_id: str, model: Optional[str]) -> str:
+        return f"{account_id}:{model or ''}"
+
+    def get_request_limit(self, account_id: str, model: Optional[str]) -> Optional[int]:
+        return self.request_token_limits.get(self.limit_key(account_id, model))
+
+    def set_request_limit(self, account_id: str, model: Optional[str], limit: int) -> None:
+        key = self.limit_key(account_id, model)
+        old = self.request_token_limits.get(key)
+        self.request_token_limits[key] = min(limit, old) if old else limit
+
+    def record_rate_limits(self, db: Session, account_id: str, rate_limits: Optional[Dict[str, Any]], provider_name: str = "") -> None:
+        """Remember the x-ratelimit-* numbers of the latest response so the UI can show real per-key usage."""
+        if not rate_limits:
+            return
+        acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
+        if not acc:
+            return
+        snapshot = dict(rate_limits)
+        snapshot["captured_at"] = get_utc_now().isoformat()
+        if provider_name == "groq":   # Groq: request limit is per day, token limit per minute
+            snapshot["windows"] = {"requests": "day", "tokens": "minute"}
+        acc.limits_info = snapshot
+        db.commit()
+
     """
     Centralized Global Fallback Queue Manager.
     Coordinates available provider accounts across all sessions and projects,
@@ -124,11 +156,13 @@ class FallbackQueueManager:
                 base_url=acc.base_url or "https://generativelanguage.googleapis.com/v1beta",
                 default_model=acc.default_model or DEFAULT_GEMINI_MODEL,
             )
-        elif p_name in ("openai", "ollama", "vllm", "lmstudio", "local_qwen"):
+        elif p_name in ("openai", "groq", "ollama", "vllm", "lmstudio", "local_qwen"):
             base_url = acc.base_url
             if not base_url:
                 if p_name == "openai":
                     base_url = "https://api.openai.com/v1"
+                elif p_name == "groq":
+                    base_url = groq_models.DEFAULT_BASE_URL
                 elif p_name in ("ollama", "local_qwen"):
                     base_url = "http://localhost:11434/v1"
                 elif p_name == "vllm":
@@ -137,9 +171,14 @@ class FallbackQueueManager:
                     base_url = "http://localhost:1234/v1"
             return OpenAICompatibleProvider(
                 provider_name=p_name,
-                api_key=key or ("ollama" if p_name == "ollama" else "lmstudio" if p_name == "lmstudio" else "vllm" if p_name == "vllm" else "local"),
+                api_key=(key or "") if p_name == "groq"  # hosted: a missing key must fail loudly, not send a placeholder
+                else key or ("ollama" if p_name == "ollama" else "lmstudio" if p_name == "lmstudio" else "vllm" if p_name == "vllm" else "local"),
                 base_url=base_url or "https://api.openai.com/v1",
-                default_model=acc.default_model or ("gpt-4o" if p_name == "openai" else "qwen2.5-coder:latest"),
+                default_model=acc.default_model or (
+                    "gpt-4o" if p_name == "openai"
+                    else groq_models.DEFAULT_GROQ_MODEL if p_name == "groq"
+                    else "qwen2.5-coder:latest"
+                ),
             )
         else:
             raise ValueError(f"Unsupported provider: {acc.provider_name}")
@@ -180,7 +219,12 @@ class FallbackQueueManager:
             except Exception as exc:
                 msg = str(exc) or type(exc).__name__
                 errors.append(f"{model or 'default'}: {msg}")
-                model_problem = isinstance(exc, GeminiModelNotFoundError) or "429" in msg or "quota" in msg.lower()
+                model_problem = (
+                    isinstance(exc, GeminiModelNotFoundError)
+                    or "429" in msg
+                    or "quota" in msg.lower()
+                    or classify_error(exc).kind == "model"  # e.g. Groq "requires terms acceptance"
+                )
                 if keep_going and model_problem:
                     continue
                 break
@@ -206,8 +250,8 @@ class FallbackQueueManager:
         Sends 'what is 2+2' through the account's provider and checks that the reply
         contains '4' or 'four'. Returns {"ok", "model", "reply", "error", "note"}.
 
-        Gemini: Google rotates model names and free quotas, so the key is asked which models
-        it can see (ListModels). With no model configured, the best candidates are tried in
+        Gemini / Groq: model names, quotas and (for Groq) non-chat models rotate per key, so the
+        key is asked which models it can see (ListModels / GET /models). With no model configured, the best candidates are tried in
         order. If the configured model is dead for this key (404 / no quota / timeout), the
         next best working model is used instead and saved, with a note saying so.
         """
@@ -222,21 +266,27 @@ class FallbackQueueManager:
 
         explicit_model = (acc.default_model or "").strip()
 
-        if p_name != "gemini":
+        if p_name not in ("gemini", "groq"):
             result = await self._try_models(provider, [explicit_model or None], keep_going=False)
             result["note"] = None
             return result
 
+        # Providers whose model lists rotate or mix in non-chat models: ask the key what it can see.
+        if p_name == "groq":
+            discover, order, invalid = groq_models.discover_text_models, groq_models.order_candidates, groq_models.INVALID_GROQ_MODELS
+        else:
+            discover, order, invalid = discover_text_models, order_candidates, INVALID_GEMINI_MODELS
+
         visible: Optional[List[str]] = None
         try:
-            visible = await discover_text_models(provider.api_key, provider.base_url)
+            visible = await discover(provider.api_key, provider.base_url)
         except PermissionError as exc:
             return {"ok": False, "model": None, "reply": None, "error": str(exc), "note": None}
         except Exception:
             visible = None  # ListModels failed (network?); fall back to the static candidate list
 
-        candidates = order_candidates(visible)
-        auto_select = not explicit_model or explicit_model in INVALID_GEMINI_MODELS
+        candidates = order(visible)
+        auto_select = not explicit_model or explicit_model in invalid
         if auto_select:
             result = await self._try_models(provider, candidates[:VERIFY_MAX_ATTEMPTS], keep_going=True)
             result["note"] = None

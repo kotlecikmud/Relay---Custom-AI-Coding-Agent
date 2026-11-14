@@ -8,6 +8,9 @@ it moves to the next one:
               (each group in the user's queue priority order)
   transient : (5xx / overloaded / network) retried on the same key with short back-off, then the key
               is parked for a few seconds and the next key is used
+  too large : the request itself exceeds the key's per-request token limit (HTTP 413 "Request too large", e.g. Groq's
+              8000 tokens/min free tier). Not a quota problem: the limit is learned from the error, the context is
+              shrunk to fit and the SAME key is retried; the key is never parked for this
   quota     : key is parked until its reset time (parsed from the error, else a long default) and the
               next key is used immediately
   rate limit: same, with a short default cooldown
@@ -30,6 +33,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 from sqlalchemy.orm import Session as DBSession
 
 from backend.database.models import ProviderAccount
+from backend.context.manager import ContextManager
 from backend.providers.base import ChatMessage, ProviderResponse, ToolDefinition
 from backend.providers.errors import ErrorInfo, classify_error
 from backend.providers.fallback_queue import fallback_queue_manager
@@ -38,6 +42,7 @@ from backend.providers.registry import DEFAULT_PRIORITY, provider_registry
 
 logger = logging.getLogger(__name__)
 
+TOO_LARGE_SAFETY = (0.85, 0.6)       # how much of the learned per-request limit to use on each shrink-and-retry
 TRANSIENT_RETRY_DELAYS = (1.0, 3.0)   # seconds between retries on the same key
 TRANSIENT_PARK_SECONDS = 30           # a key that stays unreachable is skipped for this long
 MAX_WAIT_SECONDS = 90                 # longest we will sit and wait for a key to come back
@@ -148,8 +153,13 @@ class ProviderRouter:
 
         wait = fallback_queue_manager.seconds_until_next_available(db)
         hint = f" The soonest key becomes available in about {int(wait // 60)} min." if wait and wait > MAX_WAIT_SECONDS else ""
+        too_large_only = bool(errors) and all("[too_large]" in e for e in errors)
+        head = (
+            "The request is larger than any available key allows per request, even after shortening the context."
+            if too_large_only else "All available API keys failed or are out of quota."
+        )
         raise AllProvidersExhausted(
-            "All available API keys failed or are out of quota." + hint + " " + " | ".join(errors),
+            head + hint + " " + " | ".join(errors),
             errors,
             retry_in_seconds=wait,
         )
@@ -173,21 +183,42 @@ class ProviderRouter:
                     call_messages = self._handoff_hook(messages, self._failed_label, label, self._last_failure)
                 except Exception:
                     logger.exception("handoff hook failed; continuing without a handoff note")
+            base_messages = call_messages
+
+            # A limit learned earlier (this run or a previous one) is applied up front, so the call does not fail again
+            known_limit = fallback_queue_manager.get_request_limit(acc.id, model)
+            if known_limit:
+                call_messages = ContextManager.fit_to_limit(base_messages, tools, known_limit)
+
             info: Optional[ErrorInfo] = None
-            for attempt in range(len(TRANSIENT_RETRY_DELAYS) + 1):
+            transient_tries = 0
+            too_large_tries = 0
+            while True:
                 try:
                     response = await provider.chat_complete(messages=call_messages, tools=tools, model=model)
                 except Exception as exc:
                     info = classify_error(exc)
+                    if info.kind == "too_large" and too_large_tries < len(TOO_LARGE_SAFETY) and not self._should_cancel():
+                        sent = ContextManager.estimate_request_tokens(call_messages, tools)
+                        limit = info.limit_tokens or max(1500, sent // 2)   # no number in the error: try half the size
+                        fallback_queue_manager.set_request_limit(acc.id, model, limit)
+                        safety = TOO_LARGE_SAFETY[too_large_tries]
+                        too_large_tries += 1
+                        smaller = ContextManager.fit_to_limit(base_messages, tools, limit, safety=safety)
+                        if ContextManager.estimate_request_tokens(smaller, tools) < sent:   # only retry if it really got smaller
+                            await self._progress("thinking", f"{label}: request is over its {limit}-token limit — shortening context and retrying...")
+                            call_messages = smaller
+                            continue
                     # A call that already waited out a long timeout is retried only once (not several minutes of silence)
                     max_retries = 1 if isinstance(exc, (httpx.TimeoutException, TimeoutError)) else len(TRANSIENT_RETRY_DELAYS)
-                    if info.kind == "transient" and attempt < max_retries and not self._should_cancel():
+                    if info.kind == "transient" and transient_tries < max_retries and not self._should_cancel():
                         await self._progress("thinking", f"{label} is unavailable — retrying...")
-                        await self._wait(TRANSIENT_RETRY_DELAYS[attempt])
+                        await self._wait(TRANSIENT_RETRY_DELAYS[transient_tries])
+                        transient_tries += 1
                         continue
                     break
                 else:
-                    return await self._on_success(acc, provider, response, model)
+                    return await self._on_success(db, acc, provider, response, model)
 
             assert info is not None
             errors.append(f"{label} ({acc.provider_name}) [{info.kind}]: {info.reason}")
@@ -218,12 +249,19 @@ class ProviderRouter:
             reset_at = datetime.now(timezone.utc) + timedelta(seconds=TRANSIENT_PARK_SECONDS)
             fallback_queue_manager.mark_rate_limited(db, acc.id, f"Temporarily unavailable: {info.reason}", reset_at)
             await self._progress("switching", f"{label} is unreachable — " + (f"switching to {nxt_label}..." if nxt_label else "no other key available..."))
+        elif info.kind == "too_large":  # not the key's fault and not a quota: do not park it
+            lim = f" (limit {info.limit_tokens} tokens per request)" if info.limit_tokens else ""
+            await self._progress("switching", f"Request too large for {label}{lim} even after shortening — " + (f"trying {nxt_label}..." if nxt_label else "no other key available..."))
         else:  # model / context / other: do not penalise the key
             await self._progress("switching", f"{label} failed ({info.kind}) — " + (f"trying {nxt_label}..." if nxt_label else "no other key available..."))
 
-    async def _on_success(self, acc: ProviderAccount, provider: BaseProvider, response: ProviderResponse, model: Optional[str]) -> RouteResult:
+    async def _on_success(self, db, acc: ProviderAccount, provider: BaseProvider, response: ProviderResponse, model: Optional[str]) -> RouteResult:
         for tc in response.tool_calls:
             tc.origin_provider = acc.provider_name
+        try:
+            fallback_queue_manager.record_rate_limits(db, acc.id, response.rate_limits, acc.provider_name)
+        except Exception:
+            logger.exception("could not store rate-limit snapshot for %s", acc.id)
         # Any success that follows a failure is a handoff, even on the very first call of a run
         changed = bool(self._last_failure) or (self.account_id is not None and acc.id != self.account_id) \
             or acc.provider_name != self.provider_name
@@ -238,6 +276,7 @@ class ProviderRouter:
                 "from": self.provider_name, "to": acc.provider_name,
                 "from_label": from_label, "to_label": self._label(acc),
                 "account_label": self._label(acc),
+                "account_id": acc.id,
                 "reason": self._last_failure or "Previous key unavailable",
             })
         self.provider_name, self.account_id, self.account_label = acc.provider_name, acc.id, self._label(acc)

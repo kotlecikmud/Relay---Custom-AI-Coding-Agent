@@ -78,6 +78,13 @@ async def test_all_provider_accounts():
                     default_model=acct.default_model or "gpt-4o",
                     base_url=acct.base_url or "https://api.openai.com/v1"
                 )
+            elif p_name == "groq":
+                provider = OpenAICompatibleProvider(
+                    provider_name="groq",
+                    api_key=api_key,
+                    default_model=acct.default_model or "openai/gpt-oss-120b",
+                    base_url=acct.base_url or "https://api.groq.com/openai/v1"
+                )
             elif p_name == "anthropic":
                 provider = AnthropicProvider(
                     api_key=api_key,

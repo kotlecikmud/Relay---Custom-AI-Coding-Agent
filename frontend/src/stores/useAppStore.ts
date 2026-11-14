@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting, LiveStatus } from '../types';
+import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting, LiveStatus, OpenFile, ViewMode, CompareBase, FileChange } from '../types';
 
 interface AppState {
   // Navigation
@@ -18,17 +18,22 @@ interface AppState {
   setSessions: (sessions: Session[]) => void;
   setActiveSession: (session: Session | null) => void;
 
-  // Active Workspace Files & Editor
-  openFiles: { path: string; content: string; originalContent?: string; isDirty?: boolean }[];
+  // Active Workspace Files & Editor (every open file is a tab with its own view mode)
+  openFiles: OpenFile[];
   activeFilePath: string | null;
-  viewMode: 'editor' | 'diff' | 'modified_parts';
   fileTree: FileItem[];
   setFileTree: (tree: FileItem[]) => void;
-  openFile: (path: string, content: string, mode?: 'editor' | 'diff' | 'modified_parts', originalContent?: string) => void;
+  openFile: (path: string, content: string, mode?: ViewMode, baseContent?: string, flags?: { deleted?: boolean }) => void;
   closeFile: (path: string) => void;
   setActiveFilePath: (path: string) => void;
-  setViewMode: (mode: 'editor' | 'diff' | 'modified_parts') => void;
+  setFileMode: (path: string, mode: ViewMode) => void;
+  setFileCompare: (path: string, compare: CompareBase) => void;
+  setGitBase: (path: string, gitBase: string | null) => void;
+  invalidateGitBases: () => void;
   updateFileContent: (path: string, content: string) => void;
+  markSaved: (path: string, content: string) => void;
+  /** The agent wrote / edited / deleted a file: open it in the centre as a diff tab. */
+  applyAgentChange: (change: FileChange) => void;
 
   // Git State
   gitStatus: GitStatus | null;
@@ -50,6 +55,12 @@ interface AppState {
   setLiveStatus: (status: LiveStatus | null) => void;
   showToolDetails: boolean;
   toggleToolDetails: () => void;
+
+  // Which API key (account) is serving the agent right now + a counter that tells panels to re-read key usage
+  activeAccountId: string | null;
+  setActiveAccountId: (id: string | null) => void;
+  accountsVersion: number;
+  bumpAccounts: () => void;
 
   // Usage & Providers
   usageRecords: UsageRecord[];
@@ -74,40 +85,107 @@ export const useAppStore = create<AppState>((set) => ({
 
   openFiles: [],
   activeFilePath: null,
-  viewMode: 'editor',
   fileTree: [],
   setFileTree: (tree) => set({ fileTree: tree }),
-  setViewMode: (mode) => set({ viewMode: mode }),
-  openFile: (path, content, mode, originalContent) =>
+
+  openFile: (path, content, mode, baseContent, flags) =>
     set((state) => {
-      const exists = state.openFiles.some((f) => f.path === path);
-      const orig = originalContent !== undefined ? originalContent : content;
-      if (!exists) {
-        return {
-          openFiles: [...state.openFiles, { path, content, originalContent: orig, isDirty: false }],
-          activeFilePath: path,
-          ...(mode ? { viewMode: mode } : {}),
+      const existing = state.openFiles.find((f) => f.path === path);
+      if (!existing) {
+        const file: OpenFile = {
+          path,
+          content,
+          savedContent: content,
+          baseContent,
+          isDirty: false,
+          mode: mode ?? 'editor',
+          gitLoaded: false,
+          deleted: flags?.deleted,
         };
+        return { openFiles: [...state.openFiles, file], activeFilePath: path };
       }
-      return { 
+      return {
         activeFilePath: path,
-        ...(mode ? { viewMode: mode } : {}),
-        openFiles: state.openFiles.map(f => f.path === path ? { ...f, content, ...(originalContent !== undefined ? { originalContent } : {}) } : f)
+        openFiles: state.openFiles.map((f) =>
+          f.path !== path
+            ? f
+            : {
+                ...f,
+                // never overwrite what the user is typing; otherwise take the fresh disk content
+                ...(f.isDirty ? {} : { content, savedContent: content }),
+                ...(baseContent !== undefined ? { baseContent } : {}),
+                ...(mode ? { mode } : {}),
+                ...(flags?.deleted !== undefined ? { deleted: flags.deleted } : {}),
+              }
+        ),
       };
     }),
+
   closeFile: (path) =>
     set((state) => {
+      const idx = state.openFiles.findIndex((f) => f.path === path);
       const remaining = state.openFiles.filter((f) => f.path !== path);
-      const nextActive = remaining.length > 0 ? remaining[remaining.length - 1].path : null;
+      let nextActive = state.activeFilePath;
+      if (state.activeFilePath === path) {
+        nextActive = remaining.length > 0 ? remaining[Math.min(idx, remaining.length - 1)].path : null;
+      }
       return { openFiles: remaining, activeFilePath: nextActive };
     }),
+
   setActiveFilePath: (path) => set({ activeFilePath: path }),
+
+  setFileMode: (path, mode) =>
+    set((state) => ({ openFiles: state.openFiles.map((f) => (f.path === path ? { ...f, mode } : f)) })),
+
+  setFileCompare: (path, compare) =>
+    set((state) => ({ openFiles: state.openFiles.map((f) => (f.path === path ? { ...f, compare } : f)) })),
+
+  setGitBase: (path, gitBase) =>
+    set((state) => ({
+      openFiles: state.openFiles.map((f) => (f.path === path ? { ...f, gitBase, gitLoaded: true } : f)),
+    })),
+
+  invalidateGitBases: () =>
+    set((state) => ({ openFiles: state.openFiles.map((f) => ({ ...f, gitLoaded: false })) })),
+
   updateFileContent: (path, content) =>
     set((state) => ({
       openFiles: state.openFiles.map((f) =>
-        f.path === path ? { ...f, content, isDirty: content !== f.originalContent } : f
+        f.path === path ? { ...f, content, isDirty: content !== f.savedContent } : f
       ),
     })),
+
+  markSaved: (path, content) =>
+    set((state) => ({
+      openFiles: state.openFiles.map((f) => (f.path === path ? { ...f, savedContent: content, isDirty: content !== f.content } : f)),
+    })),
+
+  applyAgentChange: (c) =>
+    set((state) => {
+      const existing = state.openFiles.find((f) => f.path === c.path);
+      // Keep the baseline from the agent's FIRST edit of this file, so several edits add up into one diff.
+      const keepBase = !!existing?.agentEdited && existing.baseContent !== undefined;
+      const next: OpenFile = {
+        ...(existing ?? { path: c.path }),
+        path: c.path,
+        content: c.after,
+        savedContent: c.after,
+        isDirty: false,
+        baseContent: keepBase ? existing!.baseContent : c.before,
+        agentEdited: true,
+        created: existing?.agentEdited ? existing.created && !c.deleted : c.created,
+        deleted: c.deleted,
+        mode: 'diff',
+        compare: 'ai',
+        gitLoaded: false,
+      };
+      return {
+        openFiles: existing
+          ? state.openFiles.map((f) => (f.path === c.path ? next : f))
+          : [...state.openFiles, next],
+        activeFilePath: c.path,
+      };
+    }),
 
   gitStatus: null,
   gitDiff: '',
@@ -126,6 +204,11 @@ export const useAppStore = create<AppState>((set) => ({
   setLiveStatus: (status) => set({ liveStatus: status }),
   showToolDetails: false,
   toggleToolDetails: () => set((state) => ({ showToolDetails: !state.showToolDetails })),
+
+  activeAccountId: null,
+  setActiveAccountId: (id) => set({ activeAccountId: id }),
+  accountsVersion: 0,
+  bumpAccounts: () => set((state) => ({ accountsVersion: state.accountsVersion + 1 })),
 
   usageRecords: [],
   providerSettings: [],

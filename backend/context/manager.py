@@ -4,13 +4,14 @@ import re
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
 from backend.database.models import ProjectMemory, Project, SystemSetting
-from backend.providers.base import ChatMessage
+from backend.providers.base import ChatMessage, ToolCallRequest, ToolDefinition
 from backend.tools.terminal import shell_description
 
 MAX_CONTEXT_TOKENS = 16000
 TOOL_OUTPUT_LIMIT = 12000   # chars of one tool result that are ever sent to the model
 OLD_RESULT_LIMIT = 600      # chars kept of tool results that are no longer "recent"
 RECENT_GROUPS_FULL = 3      # this many latest tool rounds keep their full output
+CHARS_PER_TOKEN = 3         # conservative: code / JSON tokenise nearer 3 chars per token than 4
 
 # ---- Editable agent instructions --------------------------------------------------------------
 # These three sections of the system prompt can be overridden by the user (Settings -> Agent Prompt).
@@ -282,6 +283,98 @@ class ContextManager:
         if ran:
             parts.append(f"ran {ran} command(s)")
         return ("Already done earlier in this task: " + "; ".join(parts) + ".") if parts else ""
+
+    # ---- fitting a request under a hard per-request token limit ----------------
+    @staticmethod
+    def estimate_request_tokens(messages: List[ChatMessage], tools: Optional[List[ToolDefinition]] = None) -> int:
+        """Rough size of one request (messages + tool schemas), erring on the high side."""
+        chars = sum(ContextManager._size(m) + 16 for m in messages)
+        if tools:
+            chars += len(json.dumps([t.model_dump() for t in tools], default=str))
+        return chars // CHARS_PER_TOKEN + 1
+
+    @staticmethod
+    def _clip_args(tc: ToolCallRequest, cap: int) -> ToolCallRequest:
+        """Shorten very long string arguments (e.g. the full text of a write_file call) of an old tool call."""
+        new_args = {}
+        for k, v in (tc.arguments or {}).items():
+            if isinstance(v, str) and len(v) > cap:
+                new_args[k] = v[:cap] + f"... [{len(v) - cap} characters omitted from history]"
+            else:
+                new_args[k] = v
+        return tc.model_copy(update={"arguments": new_args})
+
+    @staticmethod
+    def _squeeze(messages: List[ChatMessage], msg_chars: int, tool_cap: int, system_share: float,
+                 clip_last_round: bool) -> List[ChatMessage]:
+        """One harsher pass: shorter tool results / call arguments, shorter system prompt, fewer old rounds."""
+        size = ContextManager._size
+        system_msgs = [m for m in messages if m.role == "system"]
+        system_msg = system_msgs[0] if system_msgs else None
+        notes = system_msgs[1:]            # e.g. the "earlier turns were compacted" digest
+        rest = [m for m in messages if m.role != "system"]
+        users = [m for m in rest if m.role == "user"]
+        pinned = {id(users[0]), id(users[-1])} if users else set()   # the task description is never dropped
+        groups = ContextManager._group_rounds(rest)
+
+        def shrink(m: ChatMessage, last: bool) -> ChatMessage:
+            if m.role == "tool" and len(m.content or "") > tool_cap:
+                return ChatMessage(role="tool", tool_call_id=m.tool_call_id,
+                                   content=m.content[:tool_cap] + "\n... [shortened to fit the request size limit]")
+            if m.role == "assistant" and m.tool_calls and (clip_last_round or not last):
+                return m.model_copy(update={"tool_calls": [ContextManager._clip_args(tc, 400) for tc in m.tool_calls]})
+            if m.role == "assistant" and (clip_last_round or not last) and len(m.content or "") > 2000:
+                return m.model_copy(update={"content": m.content[:2000] + " ... [shortened]"})
+            return m
+
+        pinned_groups = {gi for gi, g in enumerate(groups) if any(id(m) in pinned for m in g)}
+        groups = [[m if id(m) in pinned else shrink(m, gi == len(groups) - 1) for m in g] for gi, g in enumerate(groups)]
+
+        sys_out: List[ChatMessage] = []
+        if system_msg:
+            allowed = max(1500, int(msg_chars * system_share))
+            text = system_msg.content or ""
+            if len(text) > allowed:
+                head, tail = int(allowed * 0.7), int(allowed * 0.3)
+                text = text[:head] + "\n... [system prompt shortened to fit the request size limit] ...\n" + text[-tail:]
+            sys_out = [ChatMessage(role="system", content=text)]
+        sys_out += [ChatMessage(role="system", content=(n.content or "")[:600]) for n in notes]
+
+        # drop the oldest unpinned rounds until the rest fits (always keep the newest round)
+        entries = list(enumerate(groups))
+        total = lambda es: sum(size(m) + 16 for m in sys_out) + sum(size(m) + 16 for _, g in es for m in g)
+        while total(entries) > msg_chars:
+            victim = next((e for e in entries[:-1] if e[0] not in pinned_groups), None)
+            if victim is None:
+                break
+            entries.remove(victim)
+        return ContextManager.sanitize_history([*sys_out, *[m for _, g in entries for m in g]])
+
+    @staticmethod
+    def fit_to_limit(
+        messages: List[ChatMessage],
+        tools: Optional[List[ToolDefinition]],
+        limit_tokens: int,
+        safety: float = 0.85,
+        completion_reserve: int = 1024,
+    ) -> List[ChatMessage]:
+        """
+        Shrink a request so it stays under `limit_tokens` (a provider's hard per-request limit, e.g. Groq's
+        free-tier 8000 tokens per minute). Order of preference: drop old rounds, shorten old tool results, shorten
+        long call arguments, shorten the system prompt. Tool calls are never separated from their results.
+        """
+        est = ContextManager.estimate_request_tokens
+        budget = max(1200, int(limit_tokens * safety) - completion_reserve)
+        if est(messages, tools) <= budget:
+            return messages
+        tools_tokens = est([], tools) if tools else 0
+        msg_chars = max(1500, budget - tools_tokens) * CHARS_PER_TOKEN
+        out = ContextManager.compact_context(messages, max_tokens=msg_chars // 4)
+        for tool_cap, share, clip_last in ((4000, 0.5, False), (1500, 0.4, False), (500, 0.3, True)):
+            if est(out, tools) <= budget:
+                break
+            out = ContextManager._squeeze(out, msg_chars, tool_cap, share, clip_last)
+        return out
 
     @staticmethod
     def compact_context(messages: List[ChatMessage], max_tokens: int = MAX_CONTEXT_TOKENS) -> List[ChatMessage]:

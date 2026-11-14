@@ -23,6 +23,7 @@ import {
   ArrowLeftRight,
 } from 'lucide-react';
 import { buildChatItems, describeCall, summarizeActivity } from './chatActivity';
+import type { ProviderAccountInfo } from '../types';
 
 const summarizeArgs = (args: unknown): string => {
   try {
@@ -109,22 +110,33 @@ export const RightPanel: React.FC = () => {
     liveStatus,
     showToolDetails,
     toggleToolDetails,
+    activeAccountId,
+    setActiveAccountId,
+    accountsVersion,
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<'chat' | 'notes'>('chat');
   const [inputPrompt, setInputPrompt] = useState('');
   const [sending, setSending] = useState(false);
   const [availableProviders, setAvailableProviders] = useState<string[]>(['mock']);
-  const [fallbackAccounts, setFallbackAccounts] = useState<any[]>([]);
+  const [fallbackAccounts, setFallbackAccounts] = useState<ProviderAccountInfo[]>([]);
   const [checkpoints, setCheckpoints] = useState<any[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
+  // Re-read per-key usage whenever the provider changes or the backend reports a call / limit event
   useEffect(() => {
     api.getFallbackQueue().then(setFallbackAccounts).catch(() => {});
-  }, [activeSession?.provider]);
+  }, [activeSession?.provider, accountsVersion]);
 
-  const currentAccount = fallbackAccounts.find((acc) => acc.provider_name === (activeSession?.provider || availableProviders[0]));
-  const currentQuotaPercent = currentAccount?.quota_used_percent ?? 24;
+  // The key that is actually serving the agent (reported by the backend), else the first usable key of the provider
+  const sessionProvider = activeSession?.provider || availableProviders[0];
+  const providerAccounts = fallbackAccounts.filter((acc) => acc.provider_name === sessionProvider);
+  const currentAccount =
+    fallbackAccounts.find((acc) => acc.id === activeAccountId) ??
+    providerAccounts.find((acc) => acc.enabled && acc.status === 'available') ??
+    providerAccounts[0];
+  const quotaPercent = currentAccount?.quota_used_percent ?? null;
+  const fmt = (n: number) => n.toLocaleString();
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -213,6 +225,7 @@ export const RightPanel: React.FC = () => {
     try {
       const updated = await api.updateSession(activeSession.id, { provider });
       setActiveSession(updated);
+      setActiveAccountId(null);
     } catch (err) {
       console.error('Failed to switch provider', err);
     }
@@ -266,6 +279,7 @@ export const RightPanel: React.FC = () => {
                   mock: 'Mock Engine',
                   anthropic: 'Anthropic Claude',
                   gemini: 'Google Gemini',
+                  groq: 'Groq',
                   openai: 'OpenAI ChatGPT',
                   local_qwen: 'Local Qwen (Ollama)',
                   vllm: 'vLLM',
@@ -294,29 +308,58 @@ export const RightPanel: React.FC = () => {
         </div>
 
         {currentAccount && (
-          <div className="flex items-center justify-between bg-slate-900/90 border border-slate-800/80 rounded px-2.5 py-1.5 text-xs mb-2">
-            <span className="text-[10px] uppercase font-semibold text-slate-500">Active API Key</span>
-            <span className="text-indigo-300 font-mono text-[11px] truncate max-w-[180px]" title={currentAccount.label}>
-              🔑 {currentAccount.label}
-            </span>
+          <div className="bg-slate-900/90 border border-slate-800/80 rounded px-2.5 py-1.5 text-xs space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] uppercase font-semibold text-slate-500">Active API Key</span>
+              <span className="text-indigo-300 font-mono text-[11px] truncate max-w-[200px]" title={currentAccount.label}>
+                🔑 {currentAccount.label}
+              </span>
+            </div>
+            {currentAccount.default_model && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-slate-500">Model</span>
+                <span className="font-mono text-[10.5px] text-slate-300 truncate max-w-[220px]" title={currentAccount.default_model}>
+                  {currentAccount.default_model}
+                </span>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] text-slate-500">Tokens used (this key)</span>
+              <span
+                className="font-mono text-[11px] text-slate-200"
+                title={`${fmt(currentAccount.prompt_tokens)} prompt + ${fmt(currentAccount.completion_tokens)} completion, ${fmt(currentAccount.requests)} requests`}
+              >
+                {fmt(currentAccount.tokens_used)} <span className="text-slate-500">· {fmt(currentAccount.tokens_24h)} in 24h</span>
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] text-slate-400 font-medium">Key limit used</span>
+              {quotaPercent !== null ? (
+                <div className="flex items-center gap-2" title={currentAccount.quota_basis || ''}>
+                  <div className="w-24 bg-slate-950 h-1.5 rounded-full overflow-hidden border border-slate-800">
+                    <div
+                      className={`h-full rounded-full ${quotaPercent > 85 ? 'bg-red-500' : quotaPercent > 60 ? 'bg-amber-500' : 'bg-indigo-500'}`}
+                      style={{ width: `${quotaPercent}%` }}
+                    />
+                  </div>
+                  <span className="text-[10px] font-mono text-slate-300">{quotaPercent}%</span>
+                </div>
+              ) : (
+                <span className="text-[10px] text-slate-500" title="The provider has not reported a limit for this key yet">
+                  limit not reported yet
+                </span>
+              )}
+            </div>
+            {currentAccount.quota_basis && quotaPercent !== null && (
+              <div className="text-[10px] text-slate-500 text-right">{currentAccount.quota_basis}</div>
+            )}
+            {currentAccount.request_token_limit ? (
+              <div className="text-[10px] text-amber-400/80 text-right">
+                max {fmt(currentAccount.request_token_limit)} tokens per request - context is shortened to fit
+              </div>
+            ) : null}
           </div>
         )}
-
-        {/* Current Key Quota Used Progress Bar */}
-        <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
-          <span className="text-[10px] text-slate-400 font-medium">Current Key Quota Used</span>
-          <div className="flex items-center gap-2">
-            <div className="w-28 bg-slate-950 h-1.5 rounded-full overflow-hidden border border-slate-800">
-              <div
-                className={`h-full rounded-full ${
-                  currentQuotaPercent > 85 ? 'bg-red-500' : currentQuotaPercent > 60 ? 'bg-amber-500' : 'bg-indigo-500'
-                }`}
-                style={{ width: `${currentQuotaPercent}%` }}
-              />
-            </div>
-            <span className="text-[10px] font-mono text-slate-300">{currentQuotaPercent}%</span>
-          </div>
-        </div>
 
         {/* Task Status Bar if Active */}
         {activeTask && (
