@@ -61,7 +61,7 @@ const LiveLine: React.FC<{ phase: string; text: string }> = ({ phase, text }) =>
         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-60" />
         <span className="relative inline-flex h-2 w-2 rounded-full bg-indigo-400" />
       </span>
-      <span className="truncate" title={text}>
+      <span className="min-w-0 whitespace-pre-wrap break-words" title={text}>
         {phase === 'thinking' && text === 'Thinking...' ? <ThinkingDots /> : text}
       </span>
       {secs >= 10 && <span className="shrink-0 text-slate-500">· {secs}s</span>}
@@ -87,9 +87,13 @@ const ActivityRow: React.FC<{ calls: any[]; showDetails: boolean }> = ({ calls, 
       {expanded && (
         <div className="ml-5 mt-0.5 space-y-0.5 border-l border-slate-800 pl-2">
           {calls.map((tc: any, j: number) => (
-            <div key={tc.id || j} className="truncate font-mono text-[10.5px] text-slate-500" title={summarizeArgs(tc.arguments)}>
+            <div
+              key={tc.id || j}
+              className={`font-mono text-[10.5px] text-slate-500 ${tc.name === 'run_terminal' ? 'whitespace-pre-wrap break-words' : 'break-words'}`}
+              title={tc.name === 'run_terminal' ? String(tc.arguments?.command ?? '') : summarizeArgs(tc.arguments)}
+            >
               {describeCall(tc)}
-              {showDetails && <span className="ml-1 text-slate-600">{summarizeArgs(tc.arguments)}</span>}
+              {showDetails && tc.name !== 'run_terminal' && <span className="ml-1 text-slate-600">{summarizeArgs(tc.arguments)}</span>}
             </div>
           ))}
         </div>
@@ -184,7 +188,8 @@ export const RightPanel: React.FC = () => {
     if (!consoleSearch.trim()) return consoleItems;
     const q = consoleSearch.toLowerCase();
     return consoleItems.filter(i => i.title.toLowerCase().includes(q) || (i.detail && i.detail.toLowerCase().includes(q)));
-  }, [consoleItems, consoleSearch]);
+  }, [consoleItems, consoleSearch]);
+
   // Re-read per-key usage whenever the provider changes or the backend reports a call / limit event
   useEffect(() => {
     api.getFallbackQueue().then(setFallbackAccounts).catch(() => {});
@@ -335,7 +340,8 @@ export const RightPanel: React.FC = () => {
               <PanelRightClose className="w-4 h-4" />
             </button>
           </div>
-        </div>
+        </div>
+
         <div className="grid grid-cols-2 gap-2 text-xs">
           <div>
             <label className="text-[10px] uppercase font-semibold text-slate-500 block mb-0.5">AI Provider</label>
@@ -577,7 +583,8 @@ export const RightPanel: React.FC = () => {
             )}
           </div>
         </div>
-      )}
+      )}
+
       {/* Tab 1: Chat View */}
       {activeTab === 'chat' && (
         <div className="flex-1 flex flex-col min-h-0">

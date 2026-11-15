@@ -171,7 +171,7 @@ def describe_tool_call(name: str, args: Dict[str, Any]) -> str:
     if name == "find_files":
         return f"Finding files matching \"{clip(args.get('pattern'), 40)}\""
     if name == "run_terminal":
-        return f"Running {clip(args.get('command'), 60)}"
+        return f"Running command:\n{str(args.get('command', ''))}"
     if name.startswith("git_"):
         return {"git_status": "Checking git status", "git_diff": "Reading git diff",
                 "git_commit": "Committing changes", "git_init": "Initialising git"}.get(name, f"Running {name}")

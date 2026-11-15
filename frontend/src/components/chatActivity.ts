@@ -16,7 +16,7 @@ export const describeCall = (tc: ToolCall): string => {
     case 'delete_file': return `Deleting ${path}`;
     case 'search_files': return `Searching for "${clip(a.pattern, 40)}"`;
     case 'find_files': return `Finding files matching "${clip(a.pattern, 40)}"`;
-    case 'run_terminal': return `Running ${clip(a.command, 60)}`;
+    case 'run_terminal': return `Running command:\n${String(a.command ?? '')}`;
     case 'git_status': return 'Checking git status';
     case 'git_diff': return 'Reading git diff';
     case 'git_commit': return 'Committing changes';

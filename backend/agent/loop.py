@@ -150,6 +150,7 @@ class AgentLoop:
 
             notes: Dict[str, Optional[str]] = {"handoff": None, "wrapup": None, "stuck": None}
             counters = {"dupes": 0, "empty": 0, "lockout": 0, "extensions": 0, "last_progress": 0}
+            terminal_command_counts: Dict[str, int] = {}
             EXPLORE_TOOLS = {"search_files", "find_files", "list_dir"}
             MAX_AUTO_EXTENSIONS, AUTO_EXTEND_STEPS, PROGRESS_WINDOW = 2, 30, 15
 
@@ -404,8 +405,32 @@ class AgentLoop:
                                 "This exact edit_file request already failed. Re-read the current file section and "
                                 "send a revised search_block with fresh surrounding context; do not repeat the same patch."
                             )
-                        if tc.name in WRITE_TOOLS:
+
+                        # Re-running an identical shell command is a common agent runaway pattern.
+                        # Block repeats within this task and return the prior command result to the model
+                        # as an explicit instruction to change strategy instead of executing it again.
+                        if tc.name == "run_terminal":
+                            command_key = str(tc.arguments.get("command", "")).strip()
+                            terminal_command_counts[command_key] = terminal_command_counts.get(command_key, 0) + 1
+                            if terminal_command_counts[command_key] > 1:
+                                is_dupe = True
+                                tool_result = {
+                                    "duplicate": True,
+                                    "blocked": True,
+                                    "note": (
+                                        "This exact terminal command has already been executed in this task and was blocked "
+                                        "from running again. Do not repeat it or reformat it to bypass this guard. "
+                                        "Use the previous output, inspect or change the relevant code, or choose a genuinely "
+                                        "different diagnostic command."
+                                    ),
+                                }
+                            else:
+                                tool_result, file_change = await tool_executor.execute_tool_tracked(tc.name, tc.arguments)
+                                counters["last_progress"] = task.iteration
+                        elif tc.name in WRITE_TOOLS and tc.name != "run_terminal":
                             seen_lookups.clear()  # the workspace changed, earlier lookups may now differ
+                            if tc.name in {"write_file", "edit_file", "delete_file"}:
+                                terminal_command_counts.clear()  # allow diagnostics again after source changes
                             tool_result, file_change = await tool_executor.execute_tool_tracked(tc.name, tc.arguments)
                             counters["last_progress"] = task.iteration
                         elif lookup_key in seen_lookups and tc.name in ("search_files", "find_files", "list_dir", "read_file"):
