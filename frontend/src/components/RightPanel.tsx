@@ -21,8 +21,9 @@ import {
   ChevronDown,
   Wrench,
   ArrowLeftRight,
-} from 'lucide-react';
-import { buildChatItems, describeCall, summarizeActivity } from './chatActivity';
+  PanelRightClose,
+  Terminal,
+} from 'lucide-react';import { buildChatItems, describeCall, summarizeActivity } from './chatActivity';
 import type { ProviderAccountInfo } from '../types';
 
 const summarizeArgs = (args: unknown): string => {
@@ -113,9 +114,11 @@ export const RightPanel: React.FC = () => {
     activeAccountId,
     setActiveAccountId,
     accountsVersion,
+    toggleRightSidebar,
   } = useAppStore();
 
-  const [activeTab, setActiveTab] = useState<'chat' | 'notes'>('chat');
+  const [activeTab, setActiveTab] = useState<'chat' | 'notes' | 'console'>('chat');
+  const [consoleSearch, setConsoleSearch] = useState('');
   const [inputPrompt, setInputPrompt] = useState('');
   const [sending, setSending] = useState(false);
   const [availableProviders, setAvailableProviders] = useState<string[]>(['mock']);
@@ -123,6 +126,65 @@ export const RightPanel: React.FC = () => {
   const [checkpoints, setCheckpoints] = useState<any[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
+  const consoleItems = React.useMemo(() => {
+    const items: Array<{
+      id: string;
+      type: 'user' | 'agent' | 'tool_call' | 'tool_result' | 'system';
+      title: string;
+      detail?: string;
+      timestamp: string;
+    }> = [];
+
+    messages.forEach((msg, idx) => {
+      const ts = new Date().toLocaleTimeString();
+      if (msg.role === 'user') {
+        items.push({
+          id: `msg-${idx}`,
+          type: 'user',
+          title: 'USER PROMPT',
+          detail: msg.content,
+          timestamp: ts,
+        });
+      } else if (msg.role === 'assistant') {
+        if (msg.content) {
+          items.push({
+            id: `msg-${idx}-content`,
+            type: 'agent',
+            title: 'AGENT THOUGHT',
+            detail: msg.content,
+            timestamp: ts,
+          });
+        }
+        if (msg.tool_calls && msg.tool_calls.length > 0) {
+          msg.tool_calls.forEach((tc, tcIdx) => {
+            items.push({
+              id: `tc-${idx}-${tcIdx}-${tc.id || tcIdx}`,
+              type: 'tool_call',
+              title: `TOOL CALL: ${tc.name}`,
+              detail: JSON.stringify(tc.arguments, null, 2),
+              timestamp: ts,
+            });
+          });
+        }
+      } else if (msg.role === 'tool') {
+        items.push({
+          id: `tool-res-${idx}`,
+          type: 'tool_result',
+          title: `TOOL RESULT (${msg.name || 'tool'})`,
+          detail: msg.content,
+          timestamp: ts,
+        });
+      }
+    });
+
+    return items;
+  }, [messages]);
+
+  const filteredConsoleItems = React.useMemo(() => {
+    if (!consoleSearch.trim()) return consoleItems;
+    const q = consoleSearch.toLowerCase();
+    return consoleItems.filter(i => i.title.toLowerCase().includes(q) || (i.detail && i.detail.toLowerCase().includes(q)));
+  }, [consoleItems, consoleSearch]);
   // Re-read per-key usage whenever the provider changes or the backend reports a call / limit event
   useEffect(() => {
     api.getFallbackQueue().then(setFallbackAccounts).catch(() => {});
@@ -250,7 +312,7 @@ export const RightPanel: React.FC = () => {
   const progressNotes = latestCheckpoint?.state_snapshot?.progress_notes;
 
   return (
-    <div className="w-96 bg-slate-950 flex flex-col h-full text-slate-100 border-l border-slate-800">
+    <div className="flex-1 flex flex-col h-full text-slate-100 bg-slate-950">
       {/* Session Controls Header */}
       <div className="p-3 border-b border-slate-800 bg-slate-900/60 space-y-2">
         <div className="flex items-center justify-between">
@@ -259,13 +321,21 @@ export const RightPanel: React.FC = () => {
             <span>Autonomous Agent</span>
           </div>
 
-          {activeSession?.provider === 'mock' && (
-            <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full flex items-center gap-1">
-              <Sparkles className="w-2.5 h-2.5" /> Simulation Mode
-            </span>
-          )}
-        </div>
-
+          <div className="flex items-center gap-2">
+            {activeSession?.provider === 'mock' && (
+              <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full flex items-center gap-1">
+                <Sparkles className="w-2.5 h-2.5" /> Simulation Mode
+              </span>
+            )}
+            <button
+              onClick={toggleRightSidebar}
+              className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-white transition-colors"
+              title="Collapse Chat Sidebar"
+            >
+              <PanelRightClose className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
         <div className="grid grid-cols-2 gap-2 text-xs">
           <div>
             <label className="text-[10px] uppercase font-semibold text-slate-500 block mb-0.5">AI Provider</label>
@@ -413,8 +483,8 @@ export const RightPanel: React.FC = () => {
           </div>
         )}
 
-        {/* Right Panel Tabs: Chat vs Progress / Notes */}
-        <div className="flex border-t border-slate-800 pt-2 text-xs">
+        {/* Right Panel Tabs: Chat vs Progress/Notes vs Console */}
+        <div className="flex border-t border-slate-800 pt-2 text-xs gap-1">
           <button
             onClick={() => setActiveTab('chat')}
             className={`flex-1 py-1 text-center font-medium rounded-lg flex items-center justify-center gap-1.5 transition-colors ${
@@ -429,11 +499,19 @@ export const RightPanel: React.FC = () => {
               activeTab === 'notes' ? 'bg-indigo-600/30 text-indigo-300' : 'text-slate-400 hover:text-white'
             }`}
           >
-            <ClipboardList className="w-3.5 h-3.5" /> Progress & Notes
+            <ClipboardList className="w-3.5 h-3.5" /> Notes
+          </button>
+          <button
+            onClick={() => setActiveTab('console')}
+            className={`flex-1 py-1 text-center font-medium rounded-lg flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'console' ? 'bg-indigo-600/30 text-indigo-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Terminal className="w-3.5 h-3.5" /> Console
           </button>
           <button
             onClick={toggleToolDetails}
-            className={`ml-1 px-2 py-1 rounded-lg flex items-center gap-1 text-[10px] transition-colors ${
+            className={`px-2 py-1 rounded-lg flex items-center gap-1 text-[10px] transition-colors ${
               showToolDetails ? 'bg-slate-800 text-slate-200' : 'text-slate-500 hover:text-slate-300'
             }`}
             title="Show every tool call in the chat (hidden by default)"
@@ -443,6 +521,63 @@ export const RightPanel: React.FC = () => {
         </div>
       </div>
 
+      {/* Tab 3: Console View */}
+      {activeTab === 'console' && (
+        <div className="flex-1 flex flex-col min-h-0 bg-slate-950 p-3 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <input
+              type="text"
+              placeholder="Filter console log..."
+              value={consoleSearch}
+              onChange={(e) => setConsoleSearch(e.target.value)}
+              className="flex-1 bg-slate-900 border border-slate-800 rounded px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 font-mono"
+            />
+            <button
+              onClick={() => {
+                const fullText = filteredConsoleItems.map(i => `[${i.timestamp}] ${i.title}\n${i.detail || ''}`).join('\n\n');
+                navigator.clipboard.writeText(fullText);
+              }}
+              className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded text-xs text-slate-300 transition-colors shrink-0"
+              title="Copy Console Logs"
+            >
+              Copy
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto space-y-2 pr-1 font-mono text-[11px]">
+            {filteredConsoleItems.length === 0 ? (
+              <div className="text-center text-slate-500 py-12 text-xs">
+                No console activity recorded yet.
+              </div>
+            ) : (
+              filteredConsoleItems.map((item) => (
+                <div
+                  key={item.id}
+                  className={`p-2.5 rounded border ${
+                    item.type === 'tool_call'
+                      ? 'bg-amber-950/20 border-amber-800/40 text-amber-200'
+                      : item.type === 'tool_result'
+                      ? 'bg-emerald-950/20 border-emerald-800/40 text-emerald-200'
+                      : item.type === 'user'
+                      ? 'bg-indigo-950/30 border-indigo-800/40 text-indigo-200'
+                      : 'bg-slate-900/60 border-slate-800 text-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[10px] opacity-75 mb-1 pb-1 border-b border-white/5">
+                    <span className="font-semibold tracking-wide">{item.title}</span>
+                    <span>{item.timestamp}</span>
+                  </div>
+                  {item.detail && (
+                    <pre className="whitespace-pre-wrap break-all overflow-x-auto text-[11px] leading-relaxed text-slate-200">
+                      {item.detail}
+                    </pre>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
       {/* Tab 1: Chat View */}
       {activeTab === 'chat' && (
         <div className="flex-1 flex flex-col min-h-0">

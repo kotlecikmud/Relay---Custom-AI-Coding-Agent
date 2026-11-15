@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useAppStore } from '../stores/useAppStore';
 import { api } from '../services/api';
-import { Folder, FileCode, ChevronRight, ChevronDown, GitBranch, Plus, MessageSquare, Trash2, RefreshCw } from 'lucide-react';
+import { Folder, FileCode, ChevronRight, ChevronDown, GitBranch, Plus, MessageSquare, Trash2, RefreshCw, PanelLeftClose } from 'lucide-react';
 import type { FileItem } from '../types';
 
 export const LeftSidebar: React.FC = () => {
@@ -16,8 +16,8 @@ export const LeftSidebar: React.FC = () => {
     setGitStatus,
     setActiveSession,
     setSessions,
-  } = useAppStore();
-
+    toggleLeftSidebar,
+  } = useAppStore();
   const [activeTab, setActiveTab] = useState<'files' | 'git' | 'sessions'>('files');
   const [newSessionTitle, setNewSessionTitle] = useState('');
   const [showNewSession, setShowNewSession] = useState(false);
@@ -91,8 +91,14 @@ export const LeftSidebar: React.FC = () => {
           <h2 className="text-sm font-semibold text-slate-100 truncate">{activeProject?.name || 'Workspace'}</h2>
           <p className="text-[11px] text-slate-500 truncate">{activeProject?.path}</p>
         </div>
-      </div>
-
+        <button
+          onClick={toggleLeftSidebar}
+          className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded transition-colors ml-1"
+          title="Collapse Left Sidebar"
+        >
+          <PanelLeftClose className="w-4 h-4" />
+        </button>
+      </div>
       {/* Navigation Tabs */}
       <div className="flex border-b border-slate-800 text-xs">
         <button

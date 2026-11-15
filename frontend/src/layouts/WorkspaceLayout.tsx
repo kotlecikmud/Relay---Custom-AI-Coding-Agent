@@ -4,6 +4,7 @@ import { api } from '../services/api';
 import { LeftSidebar } from '../components/LeftSidebar';
 import { CenterWorkspace } from '../components/CenterWorkspace';
 import { RightPanel } from '../components/RightPanel';
+import { PanelLeftOpen, PanelRightOpen } from 'lucide-react';
 
 export const WorkspaceLayout: React.FC = () => {
   const {
@@ -23,8 +24,39 @@ export const WorkspaceLayout: React.FC = () => {
     invalidateGitBases,
     setActiveAccountId,
     bumpAccounts,
+    leftSidebarCollapsed,
+    toggleLeftSidebar,
+    rightSidebarCollapsed,
+    toggleRightSidebar,
+    rightSidebarWidth,
+    setRightSidebarWidth,
   } = useAppStore();
 
+  const isResizingRef = React.useRef(false);
+  const startXRef = React.useRef(0);
+  const startWidthRef = React.useRef(420);
+
+  const handleMouseDownResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    isResizingRef.current = true;
+    startXRef.current = e.clientX;
+    startWidthRef.current = rightSidebarWidth;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      if (!isResizingRef.current) return;
+      const delta = startXRef.current - moveEvent.clientX;
+      setRightSidebarWidth(startWidthRef.current + delta);
+    };
+
+    const handleMouseUp = () => {
+      isResizingRef.current = false;
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
   // Load project sessions, files & git status
   useEffect(() => {
     if (!activeProject) return;
@@ -208,10 +240,47 @@ export const WorkspaceLayout: React.FC = () => {
   }, [activeSession?.id]);
 
   return (
-    <div className="flex-1 flex overflow-hidden">
-      <LeftSidebar />
+    <div className="flex-1 flex overflow-hidden relative">
+      {leftSidebarCollapsed ? (
+        <div
+          onClick={toggleLeftSidebar}
+          className="w-10 bg-slate-950 border-r border-slate-800 flex flex-col items-center py-3 gap-3 text-slate-400 hover:text-slate-200 cursor-pointer select-none transition-colors group shrink-0"
+          title="Expand Left Sidebar"
+        >
+          <PanelLeftOpen className="w-4 h-4 text-slate-400 group-hover:text-indigo-400" />
+          <span className="text-[10px] uppercase font-semibold [writing-mode:vertical-lr] tracking-wider text-slate-500 group-hover:text-slate-300">
+            Explorer
+          </span>
+        </div>
+      ) : (
+        <LeftSidebar />
+      )}
+
       <CenterWorkspace />
-      <RightPanel />
+
+      {rightSidebarCollapsed ? (
+        <div
+          onClick={toggleRightSidebar}
+          className="w-10 bg-slate-950 border-l border-slate-800 flex flex-col items-center py-3 gap-3 text-slate-400 hover:text-slate-200 cursor-pointer select-none transition-colors group shrink-0"
+          title="Expand Chat Sidebar"
+        >
+          <PanelRightOpen className="w-4 h-4 text-slate-400 group-hover:text-indigo-400" />
+          <span className="text-[10px] uppercase font-semibold [writing-mode:vertical-lr] tracking-wider text-slate-500 group-hover:text-slate-300">
+            Agent Chat
+          </span>
+        </div>
+      ) : (
+        <div className="flex h-full relative shrink-0" style={{ width: `${rightSidebarWidth}px` }}>
+          <div
+            onMouseDown={handleMouseDownResize}
+            className="w-1.5 h-full cursor-col-resize hover:bg-indigo-500/60 bg-slate-800/60 transition-colors absolute left-0 top-0 z-10"
+            title="Drag to resize chat sidebar width"
+          />
+          <div className="flex-1 flex flex-col h-full min-w-0">
+            <RightPanel />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

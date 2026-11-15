@@ -56,6 +56,17 @@ interface AppState {
   showToolDetails: boolean;
   toggleToolDetails: () => void;
 
+  // Layout sidebars & panel resizing
+  leftSidebarCollapsed: boolean;
+  setLeftSidebarCollapsed: (collapsed: boolean) => void;
+  toggleLeftSidebar: () => void;
+
+  rightSidebarCollapsed: boolean;
+  setRightSidebarCollapsed: (collapsed: boolean) => void;
+  toggleRightSidebar: () => void;
+
+  rightSidebarWidth: number;
+  setRightSidebarWidth: (width: number) => void;
   // Which API key (account) is serving the agent right now + a counter that tells panels to re-read key usage
   activeAccountId: string | null;
   setActiveAccountId: (id: string | null) => void;
@@ -209,6 +220,16 @@ export const useAppStore = create<AppState>((set) => ({
   showToolDetails: false,
   toggleToolDetails: () => set((state) => ({ showToolDetails: !state.showToolDetails })),
 
+  leftSidebarCollapsed: false,
+  setLeftSidebarCollapsed: (collapsed) => set({ leftSidebarCollapsed: collapsed }),
+  toggleLeftSidebar: () => set((state) => ({ leftSidebarCollapsed: !state.leftSidebarCollapsed })),
+
+  rightSidebarCollapsed: false,
+  setRightSidebarCollapsed: (collapsed) => set({ rightSidebarCollapsed: collapsed }),
+  toggleRightSidebar: () => set((state) => ({ rightSidebarCollapsed: !state.rightSidebarCollapsed })),
+
+  rightSidebarWidth: 420,
+  setRightSidebarWidth: (width) => set({ rightSidebarWidth: Math.max(300, Math.min(1000, width)) }),
   activeAccountId: null,
   setActiveAccountId: (id) => set({ activeAccountId: id }),
   accountsVersion: 0,
