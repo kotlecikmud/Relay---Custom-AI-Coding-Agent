@@ -307,6 +307,18 @@ export const api = {
     return parseOrThrow(res);
   },
 
+  async getLocalAIDiagnostics(provider: 'ollama' | 'lmstudio', baseUrl?: string) {
+    const query = new URLSearchParams({ provider });
+    if (baseUrl) query.set('base_url', baseUrl);
+    const res = await fetch(`${API_BASE}/local-ai/diagnostics?${query.toString()}`);
+    return parseOrThrow(res);
+  },
+  async testLocalAI(data: { provider: 'ollama' | 'lmstudio'; model: string; base_url?: string }) {
+    const res = await fetch(`${API_BASE}/local-ai/test`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
   // Checkpoints
   async getTaskCheckpoints(taskId: string) {
     const res = await fetch(`${API_BASE}/tasks/${taskId}/checkpoints`);

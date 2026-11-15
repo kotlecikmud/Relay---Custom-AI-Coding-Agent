@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { api } from '../services/api';
 import { AgentPromptPanel } from '../components/AgentPromptPanel';
 import { AccountModels } from '../components/AccountModels';
+import { LocalAISetup } from '../components/LocalAISetup';
 import {
   Check,
   AlertCircle,
@@ -16,7 +17,7 @@ import {
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai'>('queue');
 
   // Workspaces Directory State
   const [currentWorkspacesDir, setCurrentWorkspacesDir] = useState<string>('');
@@ -362,6 +363,14 @@ export const SettingsView: React.FC = () => {
             Global Fallback Queue ({fallbackAccounts.length})
           </button>
           <button
+            onClick={() => setActiveTab('local-ai')}
+            className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
+              activeTab === 'local-ai' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Local AI Setup
+          </button>
+          <button
             onClick={() => setActiveTab('workspaces')}
             className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
               activeTab === 'workspaces' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
@@ -557,6 +566,7 @@ export const SettingsView: React.FC = () => {
 
         {/* Tab 3: Agent system prompt & rules */}
         {activeTab === 'prompt' && <AgentPromptPanel onStatus={setStatusMsg} />}
+        {activeTab === 'local-ai' && <LocalAISetup />}
 
         {/* Tab 2: Workspaces Directory */}
         {activeTab === 'workspaces' && (

@@ -171,10 +171,17 @@ export const RightPanel: React.FC = () => {
           });
         }
       } else if (msg.role === 'tool') {
+        // Tool result messages carry tool_call_id, not a `name` field.
+        // Resolve the display name from the assistant message that issued the call.
+        const toolName = messages
+          .slice(0, idx)
+          .flatMap((previousMessage) => previousMessage.tool_calls || [])
+          .find((toolCall) => toolCall.id === msg.tool_call_id)?.name;
+
         items.push({
           id: `tool-res-${idx}`,
           type: 'tool_result',
-          title: `TOOL RESULT (${msg.name || 'tool'})`,
+          title: `TOOL RESULT (${toolName || 'tool'})`,
           detail: msg.content,
           timestamp: ts,
         });

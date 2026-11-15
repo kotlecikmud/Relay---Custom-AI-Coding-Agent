@@ -102,6 +102,22 @@ On a handoff the new model receives a continuation note (goal, plan, files touch
 sent to another, and tool history is replayed safely (Gemini replays other providers' tool calls as text because it requires
 its own thought signatures; interrupted tool calls are repaired for every provider).
 
+### Local AI with Ollama or LM Studio
+
+Relay can connect directly to a local model server; no cloud API key is required.
+
+1. Install Ollama from [ollama.com/download](https://ollama.com/download), or install [LM Studio](https://lmstudio.ai/).
+2. Start the local runtime. Ollama normally listens on `http://localhost:11434`; LM Studio normally listens on `http://localhost:1234/v1` after enabling **Local Server**.
+3. Install/load a chat model. For example, with Ollama run `ollama pull qwen2.5-coder:7b` and make sure `ollama serve` is running. In LM Studio, download a model, load it into memory, and start the Local Server.
+4. Open **Settings → Local AI Setup**, choose the runtime, and select **Scan environment**. Relay checks for the runtime CLI, a responding HTTP API, and available models.
+5. Select an installed model and run **Test model inference**. A successful response enables **Add model to Relay provider queue**.
+6. Open a new session and select the added `ollama` or `lmstudio` provider/model.
+
+The wizard's CLI check runs on the machine hosting the Relay backend. If Relay is running in Docker, WSL, a VM, or on a remote server, `localhost` refers to that environment, not necessarily the desktop where the model app is installed. Set the server URL to an address reachable from the backend. Do not expose an unauthenticated local model endpoint to the public internet.
+
+Diagnostics API: `GET /api/local-ai/diagnostics?provider=ollama|lmstudio&base_url=...`.
+Inference smoke test: `POST /api/local-ai/test` with `provider`, `model`, and optional `base_url`.
+
 ### Running Tests
 
 Run backend unit, provider, git, and end-to-end tests:

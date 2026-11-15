@@ -1012,6 +1012,113 @@ def reorder_fallback_queue(req: FallbackQueueReorderRequest, db: DBSession = Dep
     db.commit()
     return {"status": "ok"}
 
+
+
+# --- Local AI runtime setup / diagnostics ---
+@router.get("/local-ai/diagnostics")
+async def local_ai_diagnostics(provider: str = Query("ollama"), base_url: str | None = Query(None)):
+    """Inspect local runtime CLI, HTTP service, and model inventory without changing machine state."""
+    import httpx
+    import platform
+
+    provider = provider.lower()
+    if provider not in ("ollama", "lmstudio"):
+        raise HTTPException(status_code=400, detail="provider must be 'ollama' or 'lmstudio'")
+    default_url = settings.ollama_base_url if provider == "ollama" else settings.lmstudio_base_url
+    url = (base_url or default_url).rstrip("/")
+    if provider == "ollama" and url.endswith("/v1"):
+        url = url[:-3]
+    if provider == "lmstudio" and not url.endswith("/v1"):
+        api_url = url + "/v1"
+    else:
+        api_url = url if provider == "ollama" else url
+
+    executable = "ollama" if provider == "ollama" else "lms"
+    executable_path = shutil.which(executable)
+    cli_version = None
+    if executable_path:
+        try:
+            import subprocess
+            result = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=4)
+            cli_version = (result.stdout or result.stderr).strip()[:200] or None
+        except Exception:
+            cli_version = "Installed; version command unavailable"
+
+    checks = [
+        {"id": "cli", "label": f"{executable} command", "ok": bool(executable_path),
+         "detail": executable_path or f"{executable} was not found on the backend host PATH."}
+    ]
+    models = []
+    service_ok = False
+    service_detail = ""
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            if provider == "ollama":
+                response = await client.get(f"{url}/api/tags")
+            else:
+                response = await client.get(f"{api_url}/models")
+            response.raise_for_status()
+            data = response.json()
+            service_ok = True
+            if provider == "ollama":
+                models = [{"id": item.get("name"), "size": item.get("size"), "modified_at": item.get("modified_at")}
+                          for item in data.get("models", []) if item.get("name")]
+            else:
+                models = [{"id": item.get("id")} for item in data.get("data", []) if item.get("id")]
+            service_detail = f"Connected to {url}; found {len(models)} model(s)."
+    except Exception as exc:
+        service_detail = f"Could not reach the local API at {url}: {str(exc)[:300]}"
+    checks.append({"id": "service", "label": "Local API responds", "ok": service_ok, "detail": service_detail})
+    checks.append({"id": "models", "label": "At least one model is available", "ok": bool(models),
+                   "detail": f"{len(models)} model(s) available." if models else "No models found. Download/load a model, then scan again."})
+    return {
+        "provider": provider,
+        "base_url": url,
+        "api_url": api_url,
+        "platform": platform.system(),
+        "cli": executable,
+        "cli_version": cli_version,
+        "checks": checks,
+        "models": models,
+        "ready": all(item["ok"] for item in checks),
+        "note": "CLI detection runs on the machine hosting the Relay backend. If Relay is remote/containerized, localhost refers to that host/container, not your desktop.",
+    }
+
+
+@router.post("/local-ai/test")
+async def local_ai_test(payload: dict):
+    """Send a tiny non-streaming completion to verify a selected local model can actually infer."""
+    import httpx
+    provider = str(payload.get("provider", "ollama")).lower()
+    if provider not in ("ollama", "lmstudio"):
+        raise HTTPException(status_code=400, detail="provider must be 'ollama' or 'lmstudio'")
+    model = str(payload.get("model", "")).strip()
+    if not model:
+        raise HTTPException(status_code=400, detail="Choose an installed model before running the inference test.")
+    default_url = settings.ollama_base_url if provider == "ollama" else settings.lmstudio_base_url
+    url = str(payload.get("base_url") or default_url).rstrip("/")
+    if provider == "ollama" and url.endswith("/v1"):
+        url = url[:-3]
+    api_url = url if url.endswith("/v1") else url + "/v1"
+    try:
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            response = await client.post(
+                f"{api_url}/chat/completions",
+                headers={"Authorization": "Bearer local"},
+                json={"model": model, "messages": [{"role": "user", "content": "Reply with exactly: RELAY_LOCAL_OK"}],
+                      "temperature": 0, "max_tokens": 32},
+            )
+            response.raise_for_status()
+            body = response.json()
+            reply = (body.get("choices") or [{}])[0].get("message", {}).get("content", "")
+        return {"ok": bool(reply), "provider": provider, "model": model, "reply": str(reply)[:500],
+                "note": "Inference request completed successfully." if reply else "The server responded but returned an empty message."}
+    except Exception as exc:
+        return {"ok": False, "provider": provider, "model": model,
+                "error": f"{type(exc).__name__}: {str(exc)[:500]}",
+                "note": "Check that the model is loaded, the base URL is correct, and the model supports chat completions."}
+
+
 # --- Provider Settings / Available AI Providers (Consolidated to Fallback Queue) ---
 @router.get("/settings/providers")
 def get_provider_settings(db: DBSession = Depends(get_db)):
