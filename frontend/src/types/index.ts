@@ -173,7 +173,8 @@ export interface ProviderAccountInfo {
   request_token_limit?: number | null;
   quota_used_percent: number | null; // null = the provider has not told us a limit yet (never a made-up number)
   quota_basis?: string | null;
-}
+  rate_limit_delay_seconds?: number;
+  rate_limit_delay_manual?: boolean;}
 
 export interface AccountModel {
   id: string;

@@ -869,10 +869,11 @@ def get_fallback_queue(db: DBSession = Depends(get_db)):
             "status": acc.status,
             "rate_limit_reason": acc.rate_limit_reason,
             "reset_at": acc.reset_at.isoformat() if acc.reset_at else None,
+            "rate_limit_delay_seconds": acc.rate_limit_delay_seconds or 2.0,
+            "rate_limit_delay_manual": bool(acc.rate_limit_delay_manual),
             **_account_stats(db, acc, accounts),
         })
-    return result
-
+    return result
 
 @router.get("/settings/fallback-queue/accounts/{account_id}/models")
 async def get_account_models(account_id: str, refresh: bool = Query(False), db: DBSession = Depends(get_db)):
@@ -977,8 +978,11 @@ async def update_fallback_account(account_id: str, req: ProviderAccountUpdateReq
         acc.priority_order = req.priority_order
     if req.enabled is not None:
         acc.enabled = req.enabled
-    db.commit()
-
+    if req.rate_limit_delay_seconds is not None:
+        acc.rate_limit_delay_seconds = float(req.rate_limit_delay_seconds)
+        acc.rate_limit_delay_manual = True
+        acc.rate_limit_delay_updated_at = get_utc_now()
+    db.commit()
     response = {"status": "ok", "account_id": acc.id, "verified": None}
     # Every saved edit (and every manual re-enable) must prove the connection works again.
     if req.enabled is not False:
@@ -1235,3 +1239,35 @@ async def discover_groq_models(req: GroqDiscoverRequest, db: DBSession = Depends
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     return {"models": groq_models.annotate(names), "verified_on": groq_models.VERIFIED_ON}
+
+
+@router.get("/agent/active-tasks")
+async def get_active_tasks(db: DBSession = Depends(get_db)):
+    active_task_ids = list(agent_manager._active_tasks.keys())
+    if not active_task_ids:
+        return []
+    tasks = db.query(Task).filter(Task.id.in_(active_task_ids)).all()
+    result = []
+    for t in tasks:
+        session = t.session
+        project = session.project if session else None
+        result.append({
+            "task_id": t.id,
+            "session_id": t.session_id,
+            "session_title": session.title if session else "Session",
+            "project_id": project.id if project else None,
+            "project_name": project.name if project else "Project",
+            "status": t.status
+        })
+    return result
+
+@router.post("/agent/tasks/{task_id}/stop")
+async def stop_agent_task(task_id: str, db: DBSession = Depends(get_db)):
+    async_task = agent_manager._active_tasks.get(task_id)
+    if async_task and not async_task.done():
+        async_task.cancel()
+    t = db.query(Task).filter(Task.id == task_id).first()
+    if t:
+        t.status = "Cancelled"
+        db.commit()
+    return {"status": "stopped"}

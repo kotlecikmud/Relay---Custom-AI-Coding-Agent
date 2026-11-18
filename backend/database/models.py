@@ -252,9 +252,12 @@ class ProviderAccount(Base):
     reset_at = Column(DateTime(timezone=True), nullable=True)
     # Latest x-ratelimit-* snapshot the provider sent for this key: {"requests": {...}, "tokens": {...}, "captured_at": iso}
     limits_info = Column(JSON, nullable=True)
+    rate_limit_delay_seconds = Column(Float, default=2.0)
+    rate_limit_delay_manual = Column(Boolean, default=False)
+    rate_limit_delay_updated_at = Column(DateTime(timezone=True), default=get_utc_now)
+    last_call_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=get_utc_now)
-    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
-
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
 
 # Engine & Session Setup
 engine = create_engine(
@@ -269,8 +272,11 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 _ADDED_COLUMNS = [
     ("usage_records", "account_id", "VARCHAR"),
     ("provider_accounts", "limits_info", "JSON"),
-]
-
+    ("provider_accounts", "rate_limit_delay_seconds", "FLOAT"),
+    ("provider_accounts", "rate_limit_delay_manual", "BOOLEAN"),
+    ("provider_accounts", "rate_limit_delay_updated_at", "DATETIME"),
+    ("provider_accounts", "last_call_at", "DATETIME"),
+]
 
 def _ensure_columns():
     insp = inspect(engine)

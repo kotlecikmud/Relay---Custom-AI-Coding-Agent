@@ -123,8 +123,39 @@ class FallbackQueueManager:
             acc.status = "rate_limited"
             acc.rate_limit_reason = reason[:1000]
             acc.reset_at = reset_at
+            if not acc.rate_limit_delay_manual:
+                current_delay = float(acc.rate_limit_delay_seconds or 2.0)
+                acc.rate_limit_delay_seconds = min(60.0, current_delay * 1.5 + 1.0)
+                acc.rate_limit_delay_updated_at = get_utc_now()
             db.commit()
 
+    async def enforce_delay(self, db: Session, account_id: str):
+        acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
+        if not acc:
+            return
+        now = get_utc_now()
+
+        updated_at = acc.rate_limit_delay_updated_at
+        if updated_at:
+            if updated_at.tzinfo is None:
+                updated_at = updated_at.replace(tzinfo=timezone.utc)
+            if (now - updated_at).total_seconds() > 86400:
+                if not acc.rate_limit_delay_manual and acc.status == "available":
+                    acc.rate_limit_delay_seconds = max(2.0, float(acc.rate_limit_delay_seconds or 2.0) * 0.9)
+                acc.rate_limit_delay_updated_at = now
+                db.commit()
+
+        if acc.last_call_at:
+            last_call = acc.last_call_at
+            if last_call.tzinfo is None:
+                last_call = last_call.replace(tzinfo=timezone.utc)
+            delay = float(acc.rate_limit_delay_seconds or 2.0)
+            elapsed = (now - last_call).total_seconds()
+            if elapsed < delay:
+                await asyncio.sleep(delay - elapsed)
+
+        acc.last_call_at = get_utc_now()
+        db.commit()
     def get_active_queue(self, db: Session) -> List[ProviderAccount]:
         self.refresh_availabilities(db)
         accounts = db.query(ProviderAccount).filter(

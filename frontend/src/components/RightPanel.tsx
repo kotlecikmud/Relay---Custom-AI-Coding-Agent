@@ -394,9 +394,18 @@ export const RightPanel: React.FC = () => {
           <div className="bg-slate-900/90 border border-slate-800/80 rounded px-2.5 py-1.5 text-xs space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] uppercase font-semibold text-slate-500">Active API Key</span>
-              <span className="text-indigo-300 font-mono text-[11px] truncate max-w-[200px]" title={currentAccount.label}>
-                🔑 {currentAccount.label}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-indigo-300 font-mono text-[11px] truncate max-w-[150px]" title={currentAccount.label}>
+                  🔑 {currentAccount.label}
+                </span>
+                <button
+                  onClick={() => useAppStore.getState().setCurrentView('settings')}
+                  className="text-[10px] text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 px-1 py-0.5 rounded transition-colors"
+                  title="Go to settings for this API key"
+                >
+                  ⚙️
+                </button>
+              </div>
             </div>
             {currentAccount.default_model && (
               <div className="flex items-center justify-between gap-2">
@@ -407,6 +416,14 @@ export const RightPanel: React.FC = () => {
               </div>
             )}
             <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] text-slate-500" title="Inter-request delay between calls to this API key">Rate-limit delay</span>
+              <div className="flex items-center gap-1">
+                <span className="font-mono text-[10.5px] text-slate-300" title={currentAccount.rate_limit_delay_manual ? "Manually configured delay" : "Auto-learned rate-limit delay"}>
+                  {(currentAccount.rate_limit_delay_seconds ?? 2.0).toFixed(1)}s
+                  {currentAccount.rate_limit_delay_manual && <span className="text-[9px] text-indigo-400 ml-0.5">(manual)</span>}
+                </span>
+              </div>
+            </div>            <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] text-slate-500">Tokens used (this key)</span>
               <span
                 className="font-mono text-[11px] text-slate-200"

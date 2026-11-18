@@ -42,6 +42,19 @@ from backend.providers.registry import DEFAULT_PRIORITY, provider_registry
 
 logger = logging.getLogger(__name__)
 
+
+def format_duration(seconds: float) -> str:
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s"
+    m = s // 60
+    s_rem = s % 60
+    if m < 60:
+        return f"{m}m {s_rem}s" if s_rem else f"{m}m"
+    h = m // 60
+    m_rem = m % 60
+    return f"{h}h {m_rem}m" if m_rem else f"{h}h"
+
 TOO_LARGE_SAFETY = (0.85, 0.6)       # how much of the learned per-request limit to use on each shrink-and-retry
 TRANSIENT_RETRY_DELAYS = (1.0, 3.0)   # seconds between retries on the same key
 TRANSIENT_PARK_SECONDS = 30           # a key that stays unreachable is skipped for this long
@@ -195,6 +208,7 @@ class ProviderRouter:
             too_large_tries = 0
             while True:
                 try:
+                    await fallback_queue_manager.enforce_delay(db, acc.id)
                     response = await provider.chat_complete(messages=call_messages, tools=tools, model=model)
                 except Exception as exc:
                     info = classify_error(exc)

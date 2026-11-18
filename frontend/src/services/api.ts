@@ -324,4 +324,14 @@ export const api = {
     const res = await fetch(`${API_BASE}/tasks/${taskId}/checkpoints`);
     return parseOrThrow(res);
   },
+  async getActiveTasks() {
+    const res = await fetch(`${API_BASE}/agent/active-tasks`);
+    return parseOrThrow(res);
+  },
+  async stopTask(taskId: string) {
+    const res = await fetch(`${API_BASE}/agent/tasks/${taskId}/stop`, {
+      method: 'POST',
+    });
+    return parseOrThrow(res);
+  },
 };

@@ -44,7 +44,7 @@ class ProviderAccountUpdateRequest(BaseModel):
     default_model: Optional[str] = None
     priority_order: Optional[int] = None
     enabled: Optional[bool] = None
-
+    rate_limit_delay_seconds: Optional[float] = None
 class FallbackQueueReorderRequest(BaseModel):
     account_ids: List[str]
 

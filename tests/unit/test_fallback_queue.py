@@ -103,3 +103,42 @@ def test_auto_restore_rate_limited():
     assert refreshed.reset_at is None
     assert refreshed.rate_limit_reason is None
     db.close()
+
+def test_rate_limit_learning_and_manual_update():
+    init_db()
+    res = client.post("/api/settings/fallback-queue/accounts", json={
+        "provider_name": "openai",
+        "label": "Rate Limit Test Account",
+        "api_key": "sk-test-rate-limit",
+        "default_model": "gpt-4o",
+        "rate_limit_delay_seconds": 2.0,
+        "rate_limit_delay_manual": False
+    })
+    assert res.status_code == 200
+    acc_id = res.json()["account_id"]
+
+    # Simulate hitting rate limit or learning backoff increase via mark_rate_limited
+    db = SessionLocal()
+    fallback_queue_manager.mark_rate_limited(db, acc_id, "Rate limit reached 429", None)
+    db.close()
+
+    db = SessionLocal()
+    acc_updated = db.query(ProviderAccount).filter(ProviderAccount.id == acc_id).first()
+    # Delay should have increased above 2.0 (e.g. multiplied by backoff factor 1.5 + 1.0 -> 4.0)
+    assert acc_updated.rate_limit_delay_seconds > 2.0
+    assert acc_updated.rate_limit_delay_manual is False
+    db.close()
+
+    # Now update manually via API settings endpoint
+    res2 = client.patch(f"/api/settings/fallback-queue/accounts/{acc_id}", json={
+        "label": "Rate Limit Test Account",
+        "rate_limit_delay_seconds": 7.5,
+        "rate_limit_delay_manual": True
+    })
+    assert res2.status_code == 200
+
+    db = SessionLocal()
+    acc_manual = db.query(ProviderAccount).filter(ProviderAccount.id == acc_id).first()
+    assert acc_manual.rate_limit_delay_seconds == 7.5
+    assert acc_manual.rate_limit_delay_manual is True
+    db.close()
