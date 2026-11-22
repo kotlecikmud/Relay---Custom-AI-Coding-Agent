@@ -23,6 +23,8 @@ from backend.api.schemas import (
     SessionUpdateRequest,
     MessageSendRequest,
     TaskApprovalRequest,
+    PlanDecisionRequest,
+    GhidraConfigRequest,
     FileSaveRequest,
     GitCommitRequest,
     GitBranchRequest,
@@ -302,6 +304,9 @@ def export_project(project_id: str, db: DBSession = Depends(get_db)):
             "provider": s.provider,
             "model": s.model,
             "approval_mode": s.approval_mode,
+            "mode": s.mode,
+            "unlimited_steps": s.unlimited_steps,
+            "re_state": s.re_state,
             "custom_approval_rules": s.custom_approval_rules,
             "created_at": s.created_at.isoformat() if s.created_at else None,
             "messages": messages_data,
@@ -362,6 +367,9 @@ def import_project(req: ProjectImportRequest, background: BackgroundTasks, db: D
             provider=sdata.get("provider", "mock"),
             model=sdata.get("model", "mock-model"),
             approval_mode=sdata.get("approval_mode", "Supervised"),
+            mode=sdata.get("mode", "standard"),
+            unlimited_steps=bool(sdata.get("unlimited_steps", False)),
+            re_state=sdata.get("re_state"),
             custom_approval_rules=sdata.get("custom_approval_rules", {}),
         )
         db.add(new_session)
@@ -458,6 +466,18 @@ def import_project(req: ProjectImportRequest, background: BackgroundTasks, db: D
     }
 
 # --- Sessions ---
+VALID_MODES = ("standard", "reverse_engineering")
+
+
+def _session_mode_fields(req) -> dict:
+    """mode + unlimited_steps for a new session. Reverse engineering is a long-running job, so it defaults to no step limit."""
+    mode = (req.mode or "standard").lower()
+    if mode not in VALID_MODES:
+        raise HTTPException(status_code=400, detail=f"mode must be one of {', '.join(VALID_MODES)}")
+    unlimited = req.unlimited_steps if req.unlimited_steps is not None else (mode == "reverse_engineering")
+    return {"mode": mode, "unlimited_steps": bool(unlimited)}
+
+
 @router.get("/projects/{project_id}/sessions")
 def list_sessions(project_id: str, db: DBSession = Depends(get_db)):
     sessions = db.query(Session).filter(Session.project_id == project_id).order_by(Session.created_at.desc()).all()
@@ -474,6 +494,7 @@ def create_project_session(project_id: str, req: SessionCreateRequest, db: DBSes
         provider=req.provider or "mock",
         model=req.model or "mock-model",
         approval_mode=req.approval_mode or "Supervised",
+        **_session_mode_fields(req),
     )
     db.add(session)
     db.commit()
@@ -494,6 +515,7 @@ def create_session(req: SessionCreateRequest, db: DBSession = Depends(get_db)):
         provider=req.provider or "mock",
         model=req.model or "mock-model",
         approval_mode=req.approval_mode or "Supervised",
+        **_session_mode_fields(req),
     )
     db.add(session)
     db.commit()
@@ -547,6 +569,13 @@ def update_session(session_id: str, req: SessionUpdateRequest, db: DBSession = D
         session.model = req.model
     if req.approval_mode is not None:
         session.approval_mode = req.approval_mode
+    if req.mode is not None:
+        if req.mode.lower() not in VALID_MODES:
+            raise HTTPException(status_code=400, detail=f"mode must be one of {', '.join(VALID_MODES)}")
+        session.mode = req.mode.lower()
+    if req.unlimited_steps is not None:
+        session.unlimited_steps = bool(req.unlimited_steps)
+        # A task that is already running notices the change at its next step (the loop re-reads the session each step).
     db.commit()
     db.refresh(session)
     return session
@@ -586,6 +615,19 @@ def handle_approval(task_id: str, req: TaskApprovalRequest):
         raise HTTPException(status_code=404, detail="Active agent loop for task not found")
     loop.submit_approval(req.decision)
     return {"status": "ok", "decision": req.decision}
+
+@router.post("/tasks/{task_id}/plan")
+def handle_plan_decision(task_id: str, req: PlanDecisionRequest):
+    """Reverse-engineering mode: approve (optionally with edited steps), request a revision with comments, or cancel."""
+    if req.decision not in ("approved", "revise", "cancelled"):
+        raise HTTPException(status_code=400, detail="decision must be approved, revise or cancelled")
+    loop = agent_manager.get_loop(task_id)
+    if not loop:
+        raise HTTPException(status_code=404, detail="No active agent loop for this task")
+    if not loop.submit_plan_decision(req.decision, req.comments or "", req.steps):
+        raise HTTPException(status_code=409, detail="The task is not waiting for a plan decision")
+    return {"status": "ok", "decision": req.decision}
+
 
 @router.post("/tasks/{task_id}/pause")
 def pause_task(task_id: str):
@@ -1018,6 +1060,49 @@ def reorder_fallback_queue(req: FallbackQueueReorderRequest, db: DBSession = Dep
 
 
 
+# --- Ghidra integration ---
+@router.get("/ghidra/config")
+def get_ghidra_config(db: DBSession = Depends(get_db)):
+    from backend.ghidra_bridge.manager import load_config, diagnose, find_install_dir
+    cfg = load_config(db)
+    out = cfg.to_public()
+    detected = find_install_dir("")
+    out["detected_install_dir"] = str(detected) if detected else None
+    return out
+
+
+@router.put("/ghidra/config")
+async def update_ghidra_config(req: GhidraConfigRequest, db: DBSession = Depends(get_db)):
+    from backend.ghidra_bridge.manager import save_config
+    cfg = save_config(db, req.model_dump(exclude_unset=True))
+    return cfg.to_public()
+
+
+@router.get("/ghidra/diagnostics")
+async def ghidra_diagnostics(db: DBSession = Depends(get_db)):
+    """Cheap environment checks (install folder, full JDK, PyGhidra); does not start Ghidra."""
+    from backend.ghidra_bridge.manager import load_config, diagnose
+    cfg = load_config(db)
+    return await asyncio.to_thread(diagnose, cfg)
+
+
+@router.post("/ghidra/test")
+async def ghidra_test(db: DBSession = Depends(get_db)):
+    """Starts the Ghidra worker (about 20-30 s the first time) and asks it for its status."""
+    from backend.ghidra_bridge.manager import load_config, diagnose, ghidra_manager, GhidraError
+    cfg = load_config(db)
+    diag = await asyncio.to_thread(diagnose, cfg)
+    if not diag["ready"]:
+        return {"ok": False, "diagnostics": diag, "error": "; ".join(c["detail"] for c in diag["checks"] if not c["ok"])}
+    try:
+        bridge = ghidra_manager.bridge("__settings_test__", cfg)
+        status = await bridge.call("status", {}, timeout=300)
+        await bridge.stop()
+        return {"ok": True, "diagnostics": diag, "worker": status}
+    except GhidraError as exc:
+        return {"ok": False, "diagnostics": diag, "error": str(exc)}
+
+
 # --- Local AI runtime setup / diagnostics ---
 @router.get("/local-ai/diagnostics")
 async def local_ai_diagnostics(provider: str = Query("ollama"), base_url: str | None = Query(None)):
@@ -1089,6 +1174,44 @@ async def local_ai_diagnostics(provider: str = Query("ollama"), base_url: str | 
     }
 
 
+async def _ollama_agent_readiness(base_url: str, model: str) -> dict:
+    """Can this model act as an agent? Ask it to make one tool call through the same native API the agent uses."""
+    import httpx
+    from backend.providers.text_tool_calls import extract_text_tool_calls
+    from backend.agent.tool_executor import TOOL_DEFINITIONS, resolve_tool_name
+    from backend.providers.ollama_provider import OllamaProvider
+    prov = OllamaProvider(base_url=base_url, default_model=model)
+    tools = [t for t in TOOL_DEFINITIONS if t.name in ("write_file", "read_file", "edit_file")]
+    payload = {
+        "model": model, "stream": False,
+        "messages": [{"role": "system", "content": "You are a coding agent with tools. You can create and edit files by calling tools."},
+                     {"role": "user", "content": "Create a file named hello.txt containing the text hi. Use your tool."}],
+        "tools": prov._tools_payload(tools),
+        "options": {"temperature": 0, "num_ctx": prov.num_ctx, "num_predict": 200},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            resp = await client.post(f"{prov.base_url}/api/chat", json=payload)
+        if resp.status_code == 400 and "does not support tools" in resp.text.lower():
+            return {"tool_calling": "none", "agent_ready": False, "num_ctx": prov.num_ctx,
+                    "advice": f"'{model}' has no tool support in its Ollama template. Relay can still drive it with a text protocol, but a "
+                              "tool-capable model (e.g. qwen2.5-coder, qwen3, qwen3-coder) is far more reliable."}
+        resp.raise_for_status()
+        msg = resp.json().get("message") or {}
+    except Exception as exc:
+        return {"tool_calling": "unknown", "agent_ready": False, "num_ctx": prov.num_ctx, "advice": f"Tool-call check failed: {exc}"}
+    if msg.get("tool_calls"):
+        return {"tool_calling": "native", "agent_ready": True, "num_ctx": prov.num_ctx,
+                "advice": f"Tool calling works natively. Relay asks Ollama for a {prov.num_ctx}-token context (change OLLAMA_NUM_CTX if needed)."}
+    _, calls = extract_text_tool_calls(msg.get("content") or "", [t.name for t in tools], resolve_tool_name)
+    if calls:
+        return {"tool_calling": "text", "agent_ready": True, "num_ctx": prov.num_ctx,
+                "advice": "The model wrote its tool call as text instead of a structured call. Relay recovers these automatically, so it can work as an agent."}
+    return {"tool_calling": "none", "agent_ready": False, "num_ctx": prov.num_ctx,
+            "advice": "The model answered in prose instead of calling a tool. Relay will keep prompting it to act, but results will be poor; "
+                      "try a larger or tool-trained model (qwen2.5-coder:14b+, qwen3, qwen3-coder)."}
+
+
 @router.post("/local-ai/test")
 async def local_ai_test(payload: dict):
     """Send a tiny non-streaming completion to verify a selected local model can actually infer."""
@@ -1115,8 +1238,11 @@ async def local_ai_test(payload: dict):
             response.raise_for_status()
             body = response.json()
             reply = (body.get("choices") or [{}])[0].get("message", {}).get("content", "")
-        return {"ok": bool(reply), "provider": provider, "model": model, "reply": str(reply)[:500],
-                "note": "Inference request completed successfully." if reply else "The server responded but returned an empty message."}
+        result = {"ok": bool(reply), "provider": provider, "model": model, "reply": str(reply)[:500],
+                  "note": "Inference request completed successfully." if reply else "The server responded but returned an empty message."}
+        if provider == "ollama" and reply:
+            result.update(await _ollama_agent_readiness(url, model))
+        return result
     except Exception as exc:
         return {"ok": False, "provider": provider, "model": model,
                 "error": f"{type(exc).__name__}: {str(exc)[:500]}",

@@ -62,18 +62,35 @@ class SessionCreateRequest(BaseModel):
     provider: Optional[str] = "mock"
     model: Optional[str] = "mock-model"
     approval_mode: Optional[str] = "Supervised"
+    mode: Optional[str] = "standard"            # "standard" | "reverse_engineering"
+    unlimited_steps: Optional[bool] = None      # None = default (on for reverse_engineering, off otherwise)
 
 class SessionUpdateRequest(BaseModel):
     title: Optional[str] = None
     provider: Optional[str] = None
     model: Optional[str] = None
     approval_mode: Optional[str] = None
+    mode: Optional[str] = None
+    unlimited_steps: Optional[bool] = None
 
 class MessageSendRequest(BaseModel):
     content: str
 
 class TaskApprovalRequest(BaseModel):
     decision: str # "approved", "rejected", "cancelled"
+
+class PlanDecisionRequest(BaseModel):
+    decision: str                       # "approved", "revise", "cancelled"
+    comments: Optional[str] = None      # used with "revise"
+    steps: Optional[List[str]] = None   # the user's edited steps (used with "approved")
+
+class GhidraConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    install_dir: Optional[str] = None
+    java_home: Optional[str] = None
+    python: Optional[str] = None
+    max_heap_mb: Optional[int] = None
+    projects_dir: Optional[str] = None
 
 class FileSaveRequest(BaseModel):
     filepath: str

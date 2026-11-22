@@ -128,6 +128,9 @@ export const LocalAISetup: React.FC = () => {
         {testResult && <div className={`rounded-lg border p-3 text-sm ${testResult.ok ? 'border-emerald-700 bg-emerald-950/30 text-emerald-200' : 'border-red-700 bg-red-950/30 text-red-200'}`}>
           <strong>{testResult.ok ? 'Inference test passed' : 'Inference test failed'}</strong>
           <p className="mt-1">{testResult.reply || testResult.error || testResult.note}</p>
+          {testResult.advice && <p className={`mt-2 text-xs ${testResult.agent_ready ? 'text-emerald-300' : 'text-amber-300'}`}>
+            <strong>{testResult.agent_ready ? 'Agent-ready' : 'Not agent-ready'}</strong> (tool calling: {testResult.tool_calling}). {testResult.advice}
+          </p>}
         </div>}
         {testResult?.ok && <button onClick={connect} disabled={busy} className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
           Step 4 — Add model to Relay provider queue

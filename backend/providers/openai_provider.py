@@ -3,6 +3,7 @@ import httpx
 from typing import List, Dict, Any, Optional, AsyncIterator
 from backend.providers.interface import BaseProvider
 from backend.providers.errors import raise_for_http_error
+from backend.providers.text_tool_calls import LOCAL_AGENT_DIRECTIVE, extract_text_tool_calls
 from backend.providers.base import (
     ChatMessage,
     ToolDefinition,
@@ -120,6 +121,13 @@ class OpenAICompatibleProvider(BaseProvider):
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
+        if tools and self.provider_name in ("lmstudio", "vllm", "local_qwen"):
+            # Local servers: tell the model it really has tools (see LOCAL_AGENT_DIRECTIVE)
+            messages = list(messages)
+            if messages and messages[0].role == "system":
+                messages[0] = messages[0].model_copy(update={"content": (messages[0].content or "") + "\n\n" + LOCAL_AGENT_DIRECTIVE})
+            else:
+                messages.insert(0, ChatMessage(role="system", content=LOCAL_AGENT_DIRECTIVE))
         payload = {
             "model": model or self.default_model,
             "messages": self._convert_messages(messages),
@@ -150,6 +158,11 @@ class OpenAICompatibleProvider(BaseProvider):
                     name=tc["function"]["name"],
                     arguments=self._safe_args(tc["function"].get("arguments")),
                 ))
+
+        if tools and not tool_calls and content:
+            # Models whose template does not parse tool calls write them as text: recover them (known tool names only)
+            from backend.agent.tool_executor import resolve_tool_name
+            content, tool_calls = extract_text_tool_calls(content, [t.name for t in tools], resolve_tool_name)
 
         raw_usage = data.get("usage", {})
         usage = UsageInfo(

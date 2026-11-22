@@ -28,6 +28,16 @@ class Settings(BaseSettings):
     vllm_base_url: str = "http://localhost:8000/v1"
     lmstudio_base_url: str = "http://localhost:1234/v1"
 
+    # Ollama: context window requested per call. Ollama's own default (2048-4096 tokens) silently truncates the
+    # system prompt + tool list, which makes models behave like a plain chatbot instead of an agent.
+    ollama_num_ctx: int = 16384
+    ollama_keep_alive: str = "30m"
+
+    # Ghidra integration (can also be configured in Settings -> Ghidra)
+    ghidra_install_dir: str = ""
+    ghidra_python: str = ""
+    ghidra_max_heap_mb: int = 2048
+
     class Config:
         env_file = ".env"
         extra = "allow"

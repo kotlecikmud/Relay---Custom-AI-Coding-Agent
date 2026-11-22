@@ -34,7 +34,12 @@ async def lifespan(_app: FastAPI):
     # Startup
     init_db()
     yield
-    # Shutdown (nothing to clean up yet)
+    # Stop Ghidra worker processes (JVMs) so none are left running after the server exits
+    try:
+        from backend.ghidra_bridge.manager import ghidra_manager
+        await ghidra_manager.stop_all()
+    except Exception:
+        pass
 
 
 app = FastAPI(

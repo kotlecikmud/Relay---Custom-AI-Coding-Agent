@@ -3,6 +3,7 @@ import { api } from '../services/api';
 import { AgentPromptPanel } from '../components/AgentPromptPanel';
 import { AccountModels } from '../components/AccountModels';
 import { LocalAISetup } from '../components/LocalAISetup';
+import { GhidraSettings } from '../components/GhidraSettings';
 import {
   Check,
   AlertCircle,
@@ -17,7 +18,7 @@ import {
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra'>('queue');
 
   // Workspaces Directory State
   const [currentWorkspacesDir, setCurrentWorkspacesDir] = useState<string>('');
@@ -44,7 +45,6 @@ export const SettingsView: React.FC = () => {
   const [editKey, setEditKey] = useState<string>('');
   const [editBaseUrl, setEditBaseUrl] = useState<string>('');
   const [editModel, setEditModel] = useState<string>('');
-  const [editDelay, setEditDelay] = useState<string>('2.0');
   // Gemini model suggestions (curated list first, replaced by live discovery results)
   const [geminiModels, setGeminiModels] = useState<{ name: string; status: string; note: string }[]>([]);
   const [groqModels, setGroqModels] = useState<{ name: string; status: string; note: string }[]>([]);
@@ -371,6 +371,14 @@ export const SettingsView: React.FC = () => {
             Local AI Setup
           </button>
           <button
+            onClick={() => setActiveTab('ghidra')}
+            className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
+              activeTab === 'ghidra' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Ghidra
+          </button>
+          <button
             onClick={() => setActiveTab('workspaces')}
             className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
               activeTab === 'workspaces' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
@@ -567,6 +575,8 @@ export const SettingsView: React.FC = () => {
         {/* Tab 3: Agent system prompt & rules */}
         {activeTab === 'prompt' && <AgentPromptPanel onStatus={setStatusMsg} />}
         {activeTab === 'local-ai' && <LocalAISetup />}
+
+        {activeTab === 'ghidra' && <GhidraSettings />}
 
         {/* Tab 2: Workspaces Directory */}
         {activeTab === 'workspaces' && (

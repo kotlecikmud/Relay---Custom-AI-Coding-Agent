@@ -19,7 +19,33 @@ export interface Session {
   provider: string;
   model: string;
   approval_mode: 'Supervised' | 'Autonomous' | 'Custom';
+  /** 'standard' | 'reverse_engineering' (documentation -> reviewed plan -> Ghidra research -> Python design) */
+  mode?: 'standard' | 'reverse_engineering';
+  /** true = no step limit (the 60-step budget and its auto-extensions are not applied) */
+  unlimited_steps?: boolean;
+  re_state?: { pending_plan?: PlanReview; plan?: Array<{ n: number; title: string; details: string; status: string; note: string }> } | null;
   created_at: string;
+}
+
+export interface PlanStep {
+  step_number: number;
+  title: string;
+  details: string;
+  status?: 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed';
+  note?: string;
+}
+
+/** A reverse-engineering plan: first proposed for review, then tracked while the agent works through it. */
+export interface PlanReview {
+  task_id?: string;
+  steps: PlanStep[];
+  requires_approval: boolean;
+  revision: number;
+  docs: string[];
+  binaries: string[];
+  digest_preview: string;
+  /** true while waiting for the user's decision */
+  reviewing?: boolean;
 }
 
 export interface ToolCall {
@@ -49,7 +75,7 @@ export interface Task {
   id: string;
   session_id: string;
   prompt: string;
-  status: 'Created' | 'Planning' | 'Awaiting approval' | 'Running' | 'Paused' | 'Switching provider' | 'Validating' | 'Completed' | 'Failed' | 'Cancelled';
+  status: 'Created' | 'Planning' | 'Awaiting approval' | 'Awaiting plan approval' | 'Running' | 'Paused' | 'Switching provider' | 'Validating' | 'Completed' | 'Failed' | 'Cancelled';
   provider: string;
   model: string;
   iteration: number;

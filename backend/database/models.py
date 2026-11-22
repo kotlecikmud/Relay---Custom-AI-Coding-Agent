@@ -58,6 +58,12 @@ class Session(Base):
     # Supervised, Autonomous, Custom
     approval_mode = Column(String(50), default="Supervised")
     custom_approval_rules = Column(JSON, default=dict)
+    # "standard" | "reverse_engineering" (documentation -> plan -> Ghidra research -> Python design)
+    mode = Column(String(32), default="standard")
+    # True = no step limit (the 60-step budget and its two +30 auto-extensions are not applied)
+    unlimited_steps = Column(Boolean, default=False)
+    # Reverse-engineering state: objective, documentation digest, approved plan with per-step status
+    re_state = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=get_utc_now)
     updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
 
@@ -270,6 +276,9 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 # Columns added after the first release. create_all() never alters an existing table, so these are added in place
 # (idempotent) - an existing database keeps all its data and simply gains the new columns on next start.
 _ADDED_COLUMNS = [
+    ("sessions", "mode", "VARCHAR(32) DEFAULT 'standard'"),
+    ("sessions", "unlimited_steps", "BOOLEAN DEFAULT 0"),
+    ("sessions", "re_state", "JSON"),
     ("usage_records", "account_id", "VARCHAR"),
     ("provider_accounts", "limits_info", "JSON"),
     ("provider_accounts", "rate_limit_delay_seconds", "FLOAT"),

@@ -127,8 +127,13 @@ class ContextManager:
         memories: List[Dict[str, Any]],
         repo_context: Optional[str] = None,
         overrides: Optional[Dict[str, str]] = None,
+        unlimited_steps: bool = False,
+        max_memory_chars: int = 9000,
     ) -> str:
         """
+        `unlimited_steps` drops the guidance line that warns about a limited step budget.
+        `max_memory_chars` bounds the persistent-memory section (newest entries win) so many reverse-engineering
+        findings cannot crowd the context window of small local models.
         `overrides` maps a section name ('system_prompt', 'rules', 'guidance') to user-supplied text
         (see AgentPromptSettings). Missing/blank sections fall back to the defaults.
         """
@@ -149,14 +154,24 @@ class ContextManager:
             "Working in a large repository (fix a bug / change a feature):",
             text["guidance"],
         ]
+        if unlimited_steps:
+            prompt_lines = [ln for ln in prompt_lines if "limited number of steps" not in ln]
 
         if repo_context:
             prompt_lines += ["", repo_context]
 
         if memories:
             prompt_lines.append("\nProject Persistent Memory:")
-            for m in memories:
-                prompt_lines.append(f"- [{m['category']}] {m['key']}: {m['content']}")
+            entries = [f"- [{m['category']}] {m['key']}: {m['content']}" for m in memories]
+            kept, used = [], 0
+            for entry in reversed(entries):               # newest first, stop at the budget
+                if used + len(entry) > max_memory_chars and kept:
+                    break
+                kept.append(entry[:max_memory_chars])
+                used += len(entry)
+            if len(kept) < len(entries):
+                prompt_lines.append(f"(showing the newest {len(kept)} of {len(entries)} entries)")
+            prompt_lines += list(reversed(kept))
 
         return "\n".join(prompt_lines)
 

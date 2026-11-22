@@ -25,6 +25,7 @@ import {
   Terminal,
 } from 'lucide-react';import { buildChatItems, describeCall, summarizeActivity } from './chatActivity';
 import type { ProviderAccountInfo } from '../types';
+import { PlanCard } from './PlanCard';
 
 const summarizeArgs = (args: unknown): string => {
   try {
@@ -305,6 +306,30 @@ export const RightPanel: React.FC = () => {
     }
   };
 
+  const handleStepLimitToggle = async () => {
+    if (!activeSession) return;
+    try {
+      // unlimited_steps = true turns the 60/120-step boundary OFF; it also applies to a task that is already running
+      const updated = await api.updateSession(activeSession.id, { unlimited_steps: !activeSession.unlimited_steps });
+      setActiveSession(updated);
+    } catch (err) {
+      console.error('Failed to change step limit', err);
+    }
+  };
+
+  const handleModeChange = async (mode: 'standard' | 'reverse_engineering') => {
+    if (!activeSession) return;
+    try {
+      // Reverse engineering is a long job: switching to it also lifts the step limit (the user can turn it back on)
+      const patch: Record<string, any> = { mode };
+      if (mode === 'reverse_engineering' && !activeSession.unlimited_steps) patch.unlimited_steps = true;
+      const updated = await api.updateSession(activeSession.id, patch);
+      setActiveSession(updated);
+    } catch (err) {
+      console.error('Failed to change mode', err);
+    }
+  };
+
   const handleApprovalModeChange = async (mode: 'Supervised' | 'Autonomous') => {
     if (!activeSession) return;
     try {
@@ -387,6 +412,42 @@ export const RightPanel: React.FC = () => {
               <option value="Supervised">Supervised (Approve)</option>
               <option value="Autonomous">Autonomous</option>
             </select>
+          </div>
+
+          <div>
+            <label className="text-[10px] uppercase font-semibold text-slate-500 block mb-0.5">Mode</label>
+            <select
+              value={activeSession?.mode || 'standard'}
+              onChange={(e) => handleModeChange(e.target.value as any)}
+              className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-slate-200 text-xs focus:outline-none"
+              title="Reverse engineering: read the documentation, plan, then research the binaries with Ghidra"
+            >
+              <option value="standard">Standard</option>
+              <option value="reverse_engineering">Reverse engineering</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[10px] uppercase font-semibold text-slate-500 block mb-0.5">Step limit</label>
+            <button
+              type="button"
+              onClick={handleStepLimitToggle}
+              role="switch"
+              aria-checked={!activeSession?.unlimited_steps}
+              title={
+                activeSession?.unlimited_steps
+                  ? 'No step limit: the agent works until the task is done. Click to restore the 60-step budget (extendable to 120).'
+                  : 'The agent stops after 60 steps (auto-extended to 120 while it makes progress). Click to remove the limit.'
+              }
+              className="w-full flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs hover:border-slate-600"
+            >
+              <span className={activeSession?.unlimited_steps ? 'text-amber-300' : 'text-slate-200'}>
+                {activeSession?.unlimited_steps ? 'Off (unlimited)' : 'On (60 / 120)'}
+              </span>
+              <span className={`inline-block w-7 h-4 rounded-full relative transition-colors ${activeSession?.unlimited_steps ? 'bg-slate-700' : 'bg-emerald-600'}`}>
+                <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${activeSession?.unlimited_steps ? 'left-0.5' : 'left-3.5'}`} />
+              </span>
+            </button>
           </div>
         </div>
 
@@ -500,7 +561,7 @@ export const RightPanel: React.FC = () => {
                   <Play className="w-3.5 h-3.5" />
                 </button>
               )}
-              {['Running', 'Paused', 'Awaiting approval'].includes(activeTask.status) && (
+              {['Running', 'Paused', 'Awaiting approval', 'Awaiting plan approval', 'Planning'].includes(activeTask.status) && (
                 <button
                   onClick={() => api.cancelTask(activeTask.id)}
                   className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-red-400"
@@ -655,6 +716,9 @@ export const RightPanel: React.FC = () => {
 
             {/* Live one-line status: "Thinking...", "Reading foo.py", "Quota reached on ... switching ..." */}
             {live && <LiveLine phase={live.phase} text={live.text} />}
+
+            {/* Reverse-engineering plan: review before the work starts, then a progress tracker */}
+            <PlanCard />
 
             {/* Approval Modal Box if Pending */}
             {pendingApproval && (

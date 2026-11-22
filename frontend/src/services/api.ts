@@ -101,6 +101,33 @@ export const api = {
     });
     return res.json();
   },
+  async submitPlanDecision(taskId: string, body: { decision: 'approved' | 'revise' | 'cancelled'; comments?: string; steps?: string[] }) {
+    const res = await fetch(`${API_BASE}/tasks/${taskId}/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return parseOrThrow(res);
+  },
+
+  // Ghidra integration
+  async getGhidraConfig() {
+    return parseOrThrow(await fetch(`${API_BASE}/ghidra/config`));
+  },
+  async saveGhidraConfig(data: Record<string, any>) {
+    const res = await fetch(`${API_BASE}/ghidra/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
+  async getGhidraDiagnostics() {
+    return parseOrThrow(await fetch(`${API_BASE}/ghidra/diagnostics`));
+  },
+  async testGhidra() {
+    return parseOrThrow(await fetch(`${API_BASE}/ghidra/test`, { method: 'POST' }));
+  },
   async pauseTask(taskId: string) {
     return fetch(`${API_BASE}/tasks/${taskId}/pause`, { method: 'POST' });
   },

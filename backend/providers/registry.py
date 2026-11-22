@@ -6,6 +6,7 @@ from backend.config.settings import settings
 from backend.providers.interface import BaseProvider
 from backend.providers.mock_provider import MockProvider
 from backend.providers.openai_provider import OpenAICompatibleProvider
+from backend.providers.ollama_provider import OllamaProvider, is_ollama_endpoint
 from backend.providers.anthropic_provider import AnthropicProvider
 from backend.providers.gemini_provider import GeminiProvider, DEFAULT_GEMINI_MODEL
 from backend.providers.groq_models import DEFAULT_GROQ_MODEL
@@ -72,10 +73,9 @@ class ProviderRegistry:
                 default_model=default_model or DEFAULT_GROQ_MODEL,
             )
         elif name == "ollama":
-            return OpenAICompatibleProvider(
+            return OllamaProvider(
                 provider_name="ollama",
-                api_key="ollama",
-                base_url=base_url or f"{settings.ollama_base_url}/v1",
+                base_url=base_url or settings.ollama_base_url,
                 default_model=default_model or "qwen2.5-coder:latest",
             )
         elif name == "vllm":
@@ -93,7 +93,10 @@ class ProviderRegistry:
                 default_model=default_model or "qwen2.5-coder-7b-instruct",
             )
         elif name == "local_qwen":
-            # Default to Ollama endpoint for local Qwen
+            # Default to Ollama endpoint for local Qwen (native API); a custom non-Ollama URL stays OpenAI-compatible
+            if is_ollama_endpoint(base_url):
+                return OllamaProvider(provider_name="local_qwen", base_url=base_url or settings.ollama_base_url,
+                                      default_model=default_model or "qwen2.5-coder:latest")
             return OpenAICompatibleProvider(
                 provider_name="local_qwen",
                 api_key="local",

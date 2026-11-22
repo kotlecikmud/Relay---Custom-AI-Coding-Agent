@@ -118,9 +118,45 @@ The wizard's CLI check runs on the machine hosting the Relay backend. If Relay i
 Diagnostics API: `GET /api/local-ai/diagnostics?provider=ollama|lmstudio&base_url=...`.
 Inference smoke test: `POST /api/local-ai/test` with `provider`, `model`, and optional `base_url`.
 
+#### Making local models (Qwen, ...) act instead of talk
+
+Local models used to answer "as an AI I cannot edit files, here is the code" instead of editing. Three causes are fixed:
+
+1. **Context truncation.** Ollama's OpenAI-compatible `/v1` endpoint cannot set the context size, so Ollama silently cut the start of the prompt (the agent instructions and the tool list). Relay now talks to Ollama's native `/api/chat` and requests `OLLAMA_NUM_CTX` tokens (default 16384). If the prompt would not fit, the history is shortened instead of truncated.
+2. **Tool calls written as text.** Qwen often writes `<tool_call>{...}</tool_call>`, a fenced JSON block or `<function=...>` XML instead of a structured call; Ollama does not convert these, so the agent saw "no tool call" and ended the task. Relay now recovers them (known tool names only). Models whose template has no tool support fall back to a text protocol automatically.
+3. **A text reply ended the task.** If the model refuses, pastes code for you to apply, announces work it does not do, or answers empty, Relay sends it back to work (at most 3 times per task) before accepting the reply. Questions and tasks that already changed files are never nudged. Imprecise tool use (`edit` instead of `edit_file`, `path` instead of `filepath`, ...) is also mapped automatically.
+
+**Settings -> Local AI Setup -> Test model inference** now also reports whether the model is *agent-ready* (native tool calls / text tool calls / none). Bigger or tool-trained models (`qwen2.5-coder:14b` and up, `qwen3`, `qwen3-coder`) work much better than 7B ones.
+
+### Step limit
+
+A task normally stops after 60 steps (auto-extended by 30, twice, to 120 while it keeps making progress). In the session panel, **Step limit** switches this boundary **On (60 / 120)** or **Off (unlimited)**. It also works while a task is running (it takes effect at the next step) and via `PATCH /api/sessions/{id}` with `{"unlimited_steps": true}`. With the limit off, Relay still stops a task that keeps failing or not changing the same file (6 edits in a row), and you can always Pause or Cancel; there is no cost cap, so watch usage on paid APIs.
+
+### Ghidra integration
+
+Give the agent full access to [Ghidra](https://github.com/NationalSecurityAgency/ghidra): import and auto-analyze binaries, decompile, disassemble, strings, imports/exports, xrefs, call graphs, memory, byte search, data types/structs, renaming, comments, function signatures, bulk export of decompiled code, and `ghidra_run_script` (Python with the entire Ghidra API) for anything else.
+
+Setup: download and unzip Ghidra, install a **full JDK 21+** (a JRE is not enough), run `pip install -r requirements-ghidra.txt`, then open **Settings -> Ghidra**, enter the Ghidra folder, tick *Enable*, and press *Start Ghidra & test*. The page also shows what is missing.
+
+How it works: Ghidra runs in its own worker process (PyGhidra) per Relay project and stays alive between calls, so a decompile takes milliseconds; the Ghidra project lives in `data/ghidra/<project id>` and survives restarts. A hung call or a cancelled task stops the worker, which restarts on the next call. Binaries are imported from the workspace only (`list_dir`/`find_files` hide binaries, so `ghidra_import` takes folders and globs). In Supervised mode `ghidra_run_script` asks for approval; everything else Ghidra-related only changes the Ghidra project. Tested with Ghidra 12.1.3 / PyGhidra 3.2.
+
+### Reverse-engineering mode
+
+Set **Mode -> Reverse engineering** in the session panel (this also turns the step limit off; you can turn it back on). Put the documentation (`.md`) and the binaries (`.exe`, `.dll`, `.sys`, ...) in the project folder and give the task, for example:
+
+> Read `docs/scanner.md`. Use Ghidra to find out how `bin/*.dll` communicate with and control the scanner over FireWire (originally used on Windows 2000), then reverse-engineer them into an architecture that can be implemented as a Python application.
+
+1. **Read.** The documentation named in the request (otherwise the workspace's `.md` files) is read in **one request** when it fits the model's context; otherwise it is chunked by headings, condensed into notes, and then planned from the notes.
+2. **Plan.** The model writes a digest of the documentation and a numbered plan.
+3. **Review.** *Supervised:* the plan appears as a card where you can edit, delete or add steps, comment for a revised plan, approve, or cancel; nothing runs before approval. *Autonomous:* the plan is shown and execution starts immediately.
+4. **Work.** The agent follows the plan with the Ghidra tools, marks steps in progress/done, stores durable findings (`record_finding`, kept in the prompt even after old messages are dropped) and writes `analysis/NOTES.md`, `analysis/PROTOCOL.md`, `analysis/ARCHITECTURE.md` and the Python skeleton the plan calls for. Send `/replan` (or name a new `.md`) to re-plan.
+
+For local models use `OLLAMA_NUM_CTX=32768` here. The plan, digest and findings occupy part of the context on every step.
+
 ### Running Tests
 
 Run backend unit, provider, git, and end-to-end tests:
 ```bash
 pytest
 ```
+The tests that drive a real Ghidra are skipped unless `GHIDRA_INSTALL_DIR` is set (and a JDK, `pyghidra` and `gcc` are present).

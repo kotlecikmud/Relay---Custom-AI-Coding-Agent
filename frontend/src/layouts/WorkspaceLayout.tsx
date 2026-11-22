@@ -16,6 +16,8 @@ export const WorkspaceLayout: React.FC = () => {
     setMessages,
     setActiveTask,
     setPendingApproval,
+    setPlan,
+    updatePlanStep,
     addMessage,
     setLiveStatus,
     setActiveSession,
@@ -99,10 +101,28 @@ export const WorkspaceLayout: React.FC = () => {
     if (!activeSession) return;
 
     setActiveAccountId(null);
+    setPlan(null);
     api.getSession(activeSession.id).then((res) => {
       setMessages(res.messages || []);
       if (res.tasks && res.tasks.length > 0) {
         setActiveTask(res.tasks[0]);
+      }
+      // Reverse-engineering: bring back the plan under review / in progress after a reload
+      const re = res.session?.re_state;
+      const latest = res.tasks && res.tasks.length > 0 ? res.tasks[0] : null;
+      if (re?.pending_plan && latest?.status === 'Awaiting plan approval') {
+        setPlan({ ...re.pending_plan, reviewing: true });
+      } else if (re?.plan && re.plan.length > 0) {
+        setPlan({
+          task_id: latest?.id,
+          steps: re.plan.map((p: any) => ({ step_number: p.n, title: p.title, details: p.details, status: p.status, note: p.note })),
+          requires_approval: false,
+          revision: 0,
+          docs: re.docs || [],
+          binaries: re.binaries || [],
+          digest_preview: (re.digest || '').slice(0, 1500),
+          reviewing: false,
+        });
       }
     });
 
@@ -193,6 +213,7 @@ export const WorkspaceLayout: React.FC = () => {
         setLiveStatus(null);
         bumpAccounts();
       }
+      if (data.status === 'Cancelled') setPlan(null);
       const patch: Record<string, any> = { status: data.status };
       if (data.summary !== undefined) patch.result_summary = data.summary;
       if (data.error) patch.error_message = data.error;
@@ -202,6 +223,25 @@ export const WorkspaceLayout: React.FC = () => {
     eventSource.addEventListener('approval_required', (e) => {
       const data = JSON.parse(e.data);
       setPendingApproval(data);
+    });
+
+    // Reverse-engineering mode: the proposed plan (needs review in Supervised mode) and per-step progress
+    eventSource.addEventListener('plan_review', (e) => {
+      const data = JSON.parse(e.data);
+      setPlan({
+        task_id: data.task_id,
+        steps: (data.steps || []).map((s: any) => ({ ...s, status: 'pending' })),
+        requires_approval: !!data.requires_approval,
+        revision: data.revision || 0,
+        docs: data.docs || [],
+        binaries: data.binaries || [],
+        digest_preview: data.digest_preview || '',
+        reviewing: !!data.requires_approval,
+      });
+    });
+    eventSource.addEventListener('plan_progress', (e) => {
+      const data = JSON.parse(e.data);
+      updatePlanStep(data.step_number, data.status, data.note);
     });
 
     eventSource.addEventListener('tool_completed', (e) => {

@@ -1,10 +1,13 @@
 import asyncio
 from pathlib import Path
-from typing import Dict, Any
+from typing import Any, Awaitable, Callable, Dict, Optional
 from backend.providers.base import ToolDefinition
 from backend.tools.filesystem import FilesystemTools
 from backend.tools.terminal import TerminalRunner, shell_description
 from backend.vcs.manager import GitManager
+from backend.ghidra_bridge.tools import (
+    GHIDRA_TOOL_DEFINITIONS, GHIDRA_TOOL_NAMES, GHIDRA_NEEDS_APPROVAL, GhidraToolRunner, describe_ghidra_call,
+)
 
 TOOL_DEFINITIONS = [
     ToolDefinition(
@@ -146,9 +149,121 @@ TOOL_DEFINITIONS = [
     ),
 ]
 
+# ---- reverse-engineering mode helper tools (handled by the agent loop, which owns the database session) -------------
+RE_TOOL_DEFINITIONS = [
+    ToolDefinition(
+        name="record_finding",
+        description=("Save a durable finding (protocol detail, struct layout, function purpose, constant, open question). Saved findings are "
+                     "shown to you in every later step even after old messages are dropped. Reusing a key updates it."),
+        parameters={
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "Short unique id, e.g. 'fw_packet_header' or 'func_0x401a20_send_cmd'"},
+                "content": {"type": "string", "description": "The finding, concise but complete (addresses, field offsets, values)"},
+                "category": {"type": "string", "description": "protocol | structure | function | hardware | api | question | decision"},
+            },
+            "required": ["key", "content"],
+        },
+    ),
+    ToolDefinition(
+        name="update_plan_step",
+        description="Mark a step of the approved plan as in_progress, completed, skipped or failed, with a one-line result.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "step_number": {"type": "integer", "description": "Step number from the plan"},
+                "status": {"type": "string", "enum": ["in_progress", "completed", "skipped", "failed"]},
+                "note": {"type": "string", "description": "One-line result / reason"},
+            },
+            "required": ["step_number", "status"],
+        },
+    ),
+]
+RE_TOOL_NAMES = {t.name for t in RE_TOOL_DEFINITIONS}
+
+
+def get_tool_definitions(ghidra_enabled: bool = False, re_mode: bool = False):
+    """Core tools, plus Ghidra tools when enabled, plus the reverse-engineering helpers in RE mode."""
+    tools = list(TOOL_DEFINITIONS)
+    if ghidra_enabled:
+        tools += GHIDRA_TOOL_DEFINITIONS
+    if re_mode:
+        tools += RE_TOOL_DEFINITIONS
+    return tools
+
+
+# ---- tolerance for imprecise models --------------------------------------------------------------------------------
+# Small / local models often call "edit" instead of "edit_file" or pass "path" instead of "filepath". Instead of failing
+# the step (and burning one of the agent's steps on an error round-trip), map the obvious variants onto the real tools.
+TOOL_NAME_ALIASES = {
+    "read": "read_file", "cat": "read_file", "open_file": "read_file", "view_file": "read_file", "readfile": "read_file", "view": "read_file",
+    "write": "write_file", "create_file": "write_file", "save_file": "write_file", "writefile": "write_file", "create": "write_file",
+    "edit": "edit_file", "replace": "edit_file", "str_replace": "edit_file", "patch_file": "edit_file", "modify_file": "edit_file",
+    "update_file": "edit_file", "editfile": "edit_file", "replace_in_file": "edit_file",
+    "delete": "delete_file", "remove_file": "delete_file", "rm": "delete_file",
+    "ls": "list_dir", "list_directory": "list_dir", "list_files": "list_dir", "listdir": "list_dir",
+    "grep": "search_files", "search": "search_files", "search_code": "search_files", "ripgrep": "search_files",
+    "find": "find_files", "glob": "find_files",
+    "bash": "run_terminal", "shell": "run_terminal", "execute": "run_terminal", "run_command": "run_terminal", "run": "run_terminal",
+    "terminal": "run_terminal", "exec": "run_terminal", "cmd": "run_terminal", "execute_command": "run_terminal",
+}
+_PATH_KEYS = ("path", "file_path", "file", "filename", "file_name", "filePath", "target_file", "target")
+_ARG_ALIASES = {
+    "read_file": {"filepath": _PATH_KEYS, "start_line": ("start", "line_start", "from_line", "offset"), "max_lines": ("limit", "lines", "num_lines")},
+    "write_file": {"filepath": _PATH_KEYS, "content": ("contents", "text", "code", "data", "file_content", "body")},
+    "edit_file": {"filepath": _PATH_KEYS,
+                  "search_block": ("search", "old_string", "old_str", "old", "original", "find", "old_text", "target_block", "search_text"),
+                  "replace_block": ("replace", "new_string", "new_str", "new", "replacement", "replace_text", "new_text")},
+    "delete_file": {"filepath": _PATH_KEYS},
+    "list_dir": {"subpath": ("path", "dir", "directory", "folder", "dir_path"), "max_depth": ("depth",)},
+    "search_files": {"pattern": ("query", "regex", "text", "search", "term", "keyword"), "subpath": ("path", "dir", "directory")},
+    "find_files": {"pattern": ("name", "glob", "query", "filename", "file_pattern"), "subpath": ("path", "dir", "directory")},
+    "run_terminal": {"command": ("cmd", "shell_command", "script", "commands", "bash"), "timeout": ("timeout_seconds", "time_limit")},
+}
+
+
+def resolve_tool_name(name: str) -> str:
+    n = (name or "").strip()
+    if n in TOOL_NAME_ALIASES and n not in {t.name for t in TOOL_DEFINITIONS}:
+        return TOOL_NAME_ALIASES[n]
+    low = n.lower().replace("-", "_").replace(" ", "_")
+    if low in {t.name for t in TOOL_DEFINITIONS} or low in GHIDRA_TOOL_NAMES or low in RE_TOOL_NAMES:
+        return low
+    if low in TOOL_NAME_ALIASES:
+        return TOOL_NAME_ALIASES[low]
+    if low.startswith("functions."):      # some models prefix the namespace
+        return resolve_tool_name(low.split(".", 1)[1])
+    return n
+
+
+def normalize_tool_arguments(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    """Map common alternative argument names onto the schema's names (never overrides a correctly named argument)."""
+    args = dict(args or {})
+    spec = _ARG_ALIASES.get(name)
+    if not spec:
+        return args
+    for canonical, alts in spec.items():
+        if canonical in args and args[canonical] not in (None, ""):
+            continue
+        for alt in alts:
+            if alt in args and args[alt] not in (None, ""):
+                val = args.pop(alt)
+                if canonical == "command" and isinstance(val, list):
+                    val = " && ".join(str(v) for v in val)
+                args[canonical] = val
+                break
+    return args
+
+
 def describe_tool_call(name: str, args: Dict[str, Any]) -> str:
     """One short, human line for a tool call, e.g. 'Reading backend/api/routes.py'. Used for the compact chat progress."""
     args = args or {}
+    if name in GHIDRA_TOOL_NAMES:
+        return describe_ghidra_call(name, args)
+    if name == "record_finding":
+        return f"Recording finding: {str(args.get('key', ''))[:50]}"
+    if name == "update_plan_step":
+        return f"Plan step {args.get('step_number', '?')}: {args.get('status', '')}"
 
     def clip(text: Any, n: int = 60) -> str:
         text = str(text or "").replace("\n", " ").strip()
@@ -179,10 +294,13 @@ def describe_tool_call(name: str, args: Dict[str, Any]) -> str:
 
 
 class ToolExecutor:
-    def __init__(self, workspace_path: Path):
+    def __init__(self, workspace_path: Path, ghidra: Optional[GhidraToolRunner] = None):
         self.workspace_path = Path(workspace_path).resolve()
         self.fs = FilesystemTools(self.workspace_path)
         self.terminal = TerminalRunner(self.workspace_path)
+        self.ghidra = ghidra
+        # name -> async callable(args) for tools that need state owned by the agent loop (database, plan)
+        self.local_tools: Dict[str, Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]] = {}
 
     def check_requires_approval(self, tool_name: str, args: Dict[str, Any], approval_mode: str) -> bool:
         """
@@ -194,8 +312,8 @@ class ToolExecutor:
             # In Autonomous mode, only destructive delete and commits require explicit approval
             return tool_name in ["delete_file", "git_commit"]
         elif approval_mode == "Supervised":
-            # Supervised requires approval for terminal commands, file deletions, git commits
-            return tool_name in ["run_terminal", "delete_file", "git_commit"]
+            # Supervised requires approval for terminal commands, file deletions, git commits and arbitrary Ghidra scripts
+            return tool_name in ["run_terminal", "delete_file", "git_commit"] or tool_name in GHIDRA_NEEDS_APPROVAL
         return False
 
     # Files bigger than this are not streamed to the browser for the diff view (the edit itself still happens).
@@ -246,6 +364,12 @@ class ToolExecutor:
         big repo can never freeze the server, the event stream or the UI."""
         if tool_name == "run_terminal":
             return await self.terminal.run_command(command=args["command"], timeout=args.get("timeout", 60))
+        if tool_name in GHIDRA_TOOL_NAMES:
+            if self.ghidra is None:
+                raise ValueError("The Ghidra integration is not enabled. Enable it in Settings -> Ghidra (needs a Ghidra install and a JDK).")
+            return await self.ghidra.run(tool_name, args)
+        if tool_name in self.local_tools:
+            return await self.local_tools[tool_name](args)
         return await asyncio.to_thread(self._execute_blocking, tool_name, args)
 
     def _execute_blocking(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -284,4 +408,5 @@ class ToolExecutor:
         elif tool_name == "git_commit":
             return GitManager.commit(self.workspace_path, message=args["message"])
         else:
-            raise ValueError(f"Unknown tool name: {tool_name}")
+            valid = ", ".join(sorted(t.name for t in TOOL_DEFINITIONS))
+            raise ValueError(f"Unknown tool name: {tool_name}. Available tools: {valid}. Call one of them with its exact name.")

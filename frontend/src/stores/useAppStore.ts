@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting, LiveStatus, OpenFile, ViewMode, CompareBase, FileChange } from '../types';
+import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting, LiveStatus, OpenFile, ViewMode, CompareBase, FileChange, PlanReview } from '../types';
 
 interface AppState {
   // Navigation
@@ -49,6 +49,10 @@ interface AppState {
   addMessage: (msg: Message) => void;
   setActiveTask: (task: Task | null) => void;
   setPendingApproval: (approval: any | null) => void;
+  /** Reverse-engineering plan: under review (reviewing = true) or being worked through */
+  plan: PlanReview | null;
+  setPlan: (plan: PlanReview | null) => void;
+  updatePlanStep: (stepNumber: number, status: string, note?: string) => void;
 
   // Compact progress ("Thinking...", "Reading foo.py") and tool-detail visibility
   liveStatus: LiveStatus | null;
@@ -214,6 +218,21 @@ export const useAppStore = create<AppState>((set) => ({
   addMessage: (msg) => set((state) => ({ messages: [...state.messages, msg] })),
   setActiveTask: (task) => set({ activeTask: task }),
   setPendingApproval: (approval) => set({ pendingApproval: approval }),
+  plan: null,
+  setPlan: (plan) => set({ plan }),
+  updatePlanStep: (stepNumber, status, note) =>
+    set((state) =>
+      state.plan
+        ? {
+            plan: {
+              ...state.plan,
+              steps: state.plan.steps.map((s) =>
+                s.step_number === stepNumber ? { ...s, status: status as any, note: note ?? s.note } : s
+              ),
+            },
+          }
+        : {}
+    ),
 
   liveStatus: null,
   setLiveStatus: (status) => set({ liveStatus: status }),

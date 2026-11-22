@@ -19,7 +19,13 @@ from backend.database.models import (
 )
 from backend.providers.base import ChatMessage, ToolCallRequest
 from backend.agent.provider_router import ProviderRouter, AllProvidersExhausted
-from backend.agent.tool_executor import ToolExecutor, TOOL_DEFINITIONS, describe_tool_call
+from backend.agent.tool_executor import (
+    ToolExecutor, TOOL_DEFINITIONS, describe_tool_call, get_tool_definitions, resolve_tool_name, normalize_tool_arguments, RE_TOOL_NAMES,
+)
+from backend.agent.autonomy import MAX_NUDGES, MUTATING_TOOLS, nudge_message, passive_reason
+from backend.agent.reverse_engineering import REController, PlanDecision, context_budget_chars
+from backend.ghidra_bridge.manager import load_config as load_ghidra_config
+from backend.ghidra_bridge.tools import GhidraToolRunner
 from backend.context.manager import ContextManager, AgentPromptSettings
 from backend.context.repo_index import RepoIndexStore
 from backend.api.sse import sse_manager
@@ -33,10 +39,34 @@ class AgentLoop:
         self._pause_requested = False
         self._pending_approval_event = asyncio.Event()
         self._approval_decision: Optional[str] = None # "approved", "rejected", "cancelled"
+        self._plan_event = asyncio.Event()
+        self._plan_decision: Optional[PlanDecision] = None
+        self._awaiting_plan = False
 
     def cancel(self):
         self._cancel_requested = True
         self._pending_approval_event.set()
+        self._plan_event.set()
+
+    def submit_plan_decision(self, decision: str, comments: str = "", steps: Optional[List[str]] = None) -> bool:
+        """Reverse-engineering mode: the user's answer to the proposed plan. False if no plan is being reviewed."""
+        if not self._awaiting_plan:
+            return False
+        self._plan_decision = PlanDecision(decision=decision, comments=comments, steps=steps)
+        self._plan_event.set()
+        return True
+
+    async def _wait_plan_decision(self) -> PlanDecision:
+        self._plan_event.clear()
+        self._plan_decision = None
+        self._awaiting_plan = True
+        try:
+            await self._plan_event.wait()
+        finally:
+            self._awaiting_plan = False
+        if self._cancel_requested or self._plan_decision is None:
+            return PlanDecision(decision="cancelled")
+        return self._plan_decision
 
     def pause(self):
         self._pause_requested = True
@@ -81,8 +111,19 @@ class AgentLoop:
             project = db.query(ProjectModel).filter(ProjectModel.id == session.project_id).first()
             
             session_id = session.id
-            tool_executor = ToolExecutor(Path(project.path))
             workspace_path = Path(project.path)
+            ghidra_cfg = load_ghidra_config(db)
+            re_mode = (session.mode or "standard") == "reverse_engineering"
+            tool_executor = ToolExecutor(
+                workspace_path,
+                ghidra=GhidraToolRunner(project.id, workspace_path, ghidra_cfg) if ghidra_cfg.enabled else None,
+            )
+
+            if re_mode and not ghidra_cfg.enabled:
+                await self._fail(db, task, session.id, (
+                    "Reverse-engineering mode needs Ghidra, but the Ghidra integration is not enabled. Open Settings -> Ghidra, enter the "
+                    "Ghidra install folder (and make sure a JDK 21+ and 'pip install pyghidra' are present), enable it, then send the task again."))
+                return
 
             task.status = "Running"
             db.commit()
@@ -114,13 +155,18 @@ class AgentLoop:
                 logger.exception("Repository scan failed for task %s; continuing without a map", self.task_id)
 
             # Load project memories
-            memories = ContextManager.load_project_memory(db, project.id)
-            base_system_prompt = ContextManager.build_system_prompt(
-                project,
-                memories,
-                repo_context=repo_context,
-                overrides=AgentPromptSettings.get_overrides(db),
-            )
+            prompt_overrides = AgentPromptSettings.get_overrides(db)
+
+            def build_base() -> str:
+                return ContextManager.build_system_prompt(
+                    project,
+                    ContextManager.load_project_memory(db, project.id),
+                    repo_context=repo_context,
+                    overrides=prompt_overrides,
+                    unlimited_steps=bool(session.unlimited_steps),
+                )
+
+            base_system_prompt = build_base()
 
             # Reconstruct conversation history (repaired so any provider can replay it after a handoff)
             messages: List[ChatMessage] = [ChatMessage(role="system", content=base_system_prompt)]
@@ -148,14 +194,23 @@ class AgentLoop:
             async def emit(event_type: str, payload: Dict[str, Any]):
                 await sse_manager.broadcast_event(session.id, event_type, {"task_id": task.id, **payload})
 
-            notes: Dict[str, Optional[str]] = {"handoff": None, "wrapup": None, "stuck": None}
-            counters = {"dupes": 0, "empty": 0, "lockout": 0, "extensions": 0, "last_progress": 0}
+            notes: Dict[str, Optional[str]] = {"handoff": None, "wrapup": None, "stuck": None, "steps": None, "ghidra": None, "re": None}
+            counters = {"dupes": 0, "empty": 0, "lockout": 0, "extensions": 0, "last_progress": 0, "mutated": 0, "nudges": 0}
+            edit_streaks: Dict[str, Any] = {}     # filepath -> [consecutive failed/no-op edits, kind]
+            MAX_EDIT_STREAK = 6
+            if ghidra_cfg.enabled and not re_mode:
+                notes["ghidra"] = ("Ghidra is available through the ghidra_* tools (import and analyze exe/dll/so files, decompile, xrefs, strings, "
+                                   "rename, run scripts). Use them whenever the task involves a compiled binary; list_dir/find_files hide "
+                                   "binaries, so give ghidra_import the folder or glob.")
             terminal_command_counts: Dict[str, int] = {}
             EXPLORE_TOOLS = {"search_files", "find_files", "list_dir"}
             MAX_AUTO_EXTENSIONS, AUTO_EXTEND_STEPS, PROGRESS_WINDOW = 2, 30, 15
 
             def compose_system() -> str:
                 return "\n\n".join([base_system_prompt, *[n for n in notes.values() if n]])
+
+            def refresh_system():
+                messages[0] = ChatMessage(role="system", content=compose_system())
 
             def build_handoff_prompt(from_label, to_label, reason) -> str:
                 steps = [s_.description for s_ in db.query(TaskStepModel).filter(TaskStepModel.task_id == task.id).order_by(TaskStepModel.step_number).all()]
@@ -181,8 +236,134 @@ class AgentLoop:
                 handoff_hook=handoff_hook,
             )
 
+            async def record_route(route):
+                """Account for one model call: handoff bookkeeping, usage record, usage event."""
+                nonlocal current_provider_name
+                response = route.response
+                current_provider_name = route.provider_name
+                used_model = route.model or getattr(route.provider, "default_model", None) or "unknown"
+
+                if route.switched:
+                    session.provider = route.provider_name
+                    session.model = route.model
+                    db.commit()
+                    # Keep the handoff note in the context for the following iterations too
+                    messages[0] = ChatMessage(
+                        role="system",
+                        content=build_handoff_prompt(route.from_label, route.account_label, route.switch_reason),
+                    )
+
+                db.add(UsageRecordModel(
+                    session_id=session.id,
+                    task_id=task.id,
+                    account_id=route.account_id,   # which API key paid for this call (per-key token counters)
+                    provider=current_provider_name,
+                    model=used_model,
+                    is_simulated=response.usage.is_simulated,
+                    is_estimated=response.usage.is_estimated,
+                    prompt_tokens=response.usage.prompt_tokens,
+                    completion_tokens=response.usage.completion_tokens,
+                    total_tokens=response.usage.total_tokens,
+                    cost_usd=response.usage.cost_usd,
+                ))
+                db.commit()
+                await sse_manager.broadcast_event(session.id, "usage_update", {
+                    "account_id": route.account_id,
+                    "account_label": route.account_label,
+                    "provider": current_provider_name,
+                    "model": used_model,
+                    "is_simulated": response.usage.is_simulated,
+                    "is_estimated": response.usage.is_estimated,
+                    "prompt_tokens": response.usage.prompt_tokens,
+                    "completion_tokens": response.usage.completion_tokens,
+                    "total_tokens": response.usage.total_tokens,
+                })
+
+            # ---- helper tools handled here because they need the database (findings, plan progress) ----
+            async def tool_record_finding(args: Dict[str, Any]) -> Dict[str, Any]:
+                key = str(args.get("key") or "").strip()[:100]
+                content = str(args.get("content") or "").strip()
+                if not key or not content:
+                    raise ValueError("record_finding needs both 'key' and 'content'")
+                category = str(args.get("category") or "finding").strip()[:50]
+                ContextManager.save_project_memory(db, project.id, key, f"re_{category}", content)
+                nonlocal base_system_prompt
+                base_system_prompt = build_base()       # the new finding is part of the system prompt from the next step on
+                refresh_system()
+                return {"saved": key, "category": category}
+
+            re_ctrl: Optional[REController] = None
+            if re_mode:
+                async def re_llm(msgs: List[ChatMessage]) -> str:
+                    route = await router.complete(db, msgs, None)
+                    await record_route(route)
+                    return route.response.content or ""
+
+                async def re_post(text: str):
+                    db.add(MessageModel(session_id=session.id, role="assistant", content=text))
+                    db.commit()
+                    await emit("message", {"role": "assistant", "content": text, "tool_calls": []})
+
+                async def re_status(status: str):
+                    task.status = status
+                    db.commit()
+                    await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": status})
+
+                async def re_record_steps(descs: List[str]):
+                    db.query(TaskStepModel).filter(TaskStepModel.task_id == task.id).delete()
+                    for idx, d in enumerate(descs, start=1):
+                        db.add(TaskStepModel(task_id=task.id, step_number=idx, description=d, status="pending"))
+                    task.plan_summary = "\n".join(f"{i}. {d}" for i, d in enumerate(descs, 1))
+                    db.commit()
+                    await emit("plan_created", {"steps": [{"step_number": i, "description": d} for i, d in enumerate(descs, 1)]})
+
+                def re_save(state: Dict[str, Any]):
+                    session.re_state = state
+                    db.commit()
+
+                re_ctrl = REController(
+                    session=session, task=task, workspace=workspace_path, llm=re_llm,
+                    budget_chars=lambda: context_budget_chars(router.provider_name, router.model),
+                    supervised=(session.approval_mode != "Autonomous"), save_state=re_save, post_message=re_post,
+                    emit=emit, progress=lambda phase, text: self._progress(session.id, phase, text),
+                    wait_decision=self._wait_plan_decision, set_status=re_status, record_steps=re_record_steps,
+                )
+                tool_executor.local_tools["update_plan_step"] = re_ctrl.update_step
+            tool_executor.local_tools["record_finding"] = tool_record_finding
+
+            if re_ctrl is not None:
+                try:
+                    proceed = await re_ctrl.prepare()
+                except AllProvidersExhausted as exhausted:
+                    await self._fail(db, task, session.id, "Could not read the documentation / build the plan: " + str(exhausted))
+                    return
+                if not proceed or self._cancel_requested:
+                    task.status = "Cancelled"
+                    db.commit()
+                    await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Cancelled"})
+                    return
+
+            steps_state = {"unlimited": None}
+
             while True:
-                if task.iteration >= task.max_iterations:
+                # The user can flip the step limit at any time (also while a task runs): re-read the session every step.
+                db.refresh(session)
+                unlimited = bool(session.unlimited_steps)
+                limited = not unlimited
+                if steps_state["unlimited"] is not unlimited:
+                    steps_state["unlimited"] = unlimited
+                    base_system_prompt = build_base()
+                    notes["wrapup"] = None
+                    notes["steps"] = (
+                        "[Step budget] There is NO step limit for this task. Keep working until the task is completely finished and verified; "
+                        "do not stop early or wrap up just to save steps." if unlimited else None
+                    )
+                    refresh_system()
+                if re_ctrl is not None:        # plan statuses change while we work
+                    notes["re"] = re_ctrl.system_block() or None
+                    refresh_system()
+
+                if limited and task.iteration >= task.max_iterations:
                     made_progress = counters["last_progress"] and task.iteration - counters["last_progress"] <= PROGRESS_WINDOW
                     if made_progress and counters["extensions"] < MAX_AUTO_EXTENSIONS:
                         counters["extensions"] += 1
@@ -209,7 +390,7 @@ class AgentLoop:
                 db.commit()
 
                 # Running low on steps: tell the model to stop exploring and deliver
-                if task.iteration == task.max_iterations - 3:
+                if limited and task.iteration == task.max_iterations - 3:
                     notes["wrapup"] = (
                         f"[Step budget] Only {task.max_iterations - task.iteration + 1} steps remain. Stop exploring now: "
                         "apply the change you have identified, or if you cannot, reply with a clear summary of what you found "
@@ -222,9 +403,9 @@ class AgentLoop:
 
                 # Ask the model. The router picks the API key, retries, hands off to the next key/provider on
                 # quota / rate-limit / outage, and tells us when that happened.
-                tools_now = TOOL_DEFINITIONS
+                tools_now = get_tool_definitions(ghidra_enabled=ghidra_cfg.enabled, re_mode=re_mode)
                 if counters["lockout"] > 0:
-                    tools_now = [t for t in TOOL_DEFINITIONS if t.name not in EXPLORE_TOOLS]
+                    tools_now = [t for t in tools_now if t.name not in EXPLORE_TOOLS]
                     counters["lockout"] -= 1
                     if counters["lockout"] == 0:
                         notes["stuck"] = None
@@ -238,52 +419,35 @@ class AgentLoop:
                         msg = msg  # already explains which provider is not usable
                     await self._fail(db, task, session.id, msg)
                     return
-                response, provider = route.response, route.provider
-                current_provider_name = route.provider_name
-                used_model = route.model or getattr(provider, "default_model", None) or "unknown"
+                response = route.response
+                await record_route(route)
 
-                if route.switched:
-                    session.provider = route.provider_name
-                    session.model = route.model
-                    db.commit()
-                    # Keep the handoff note in the context for the following iterations too
-                    messages[0] = ChatMessage(
-                        role="system",
-                        content=build_handoff_prompt(route.from_label, route.account_label, route.switch_reason),
-                    )
+                # Weaker models call "edit" for "edit_file" or pass "path" for "filepath": map the obvious variants
+                for tc in response.tool_calls:
+                    tc.name = resolve_tool_name(tc.name)
+                    tc.arguments = normalize_tool_arguments(tc.name, tc.arguments)
 
-                # Record usage
-                usage_rec = UsageRecordModel(
-                    session_id=session.id,
-                    task_id=task.id,
-                    account_id=route.account_id,   # which API key paid for this call (per-key token counters)
-                    provider=current_provider_name,
-                    model=used_model,
-                    is_simulated=response.usage.is_simulated,
-                    is_estimated=response.usage.is_estimated,
-                    prompt_tokens=response.usage.prompt_tokens,
-                    completion_tokens=response.usage.completion_tokens,
-                    total_tokens=response.usage.total_tokens,
-                    cost_usd=response.usage.cost_usd,
-                )
-                db.add(usage_rec)
-                db.commit()
-
-                # Broadcast usage update
-                await sse_manager.broadcast_event(session.id, "usage_update", {
-                    "account_id": route.account_id,
-                    "account_label": route.account_label,
-                    "provider": current_provider_name,
-                    "model": used_model,
-                    "is_simulated": response.usage.is_simulated,
-                    "is_estimated": response.usage.is_estimated,
-                    "prompt_tokens": response.usage.prompt_tokens,
-                    "completion_tokens": response.usage.completion_tokens,
-                    "total_tokens": response.usage.total_tokens,
-                })
+                # A text-only reply normally ends the task. If the model is refusing ("as an AI I cannot edit files"), pasting code
+                # for the user to apply, announcing work it never does, or answering empty, push it back into using its tools.
+                if not response.tool_calls and current_provider_name != "mock" and counters["nudges"] < MAX_NUDGES:
+                    reason = passive_reason(response.content, task.prompt, mutated=counters["mutated"] > 0)
+                    if reason:
+                        counters["nudges"] += 1
+                        if response.content:
+                            messages.append(ChatMessage(role="assistant", content=response.content))
+                        messages.append(ChatMessage(role="user", content=nudge_message(reason, counters["nudges"], counters["mutated"] > 0)))
+                        await self._progress(session.id, "thinking", {
+                            "empty": "The model sent an empty reply - asking it to continue...",
+                            "refusal": "The model said it cannot edit files - reminding it that it has tools...",
+                            "code_dump": "The model pasted code instead of editing - asking it to apply the change...",
+                            "announced": "The model described a step without doing it - asking it to act...",
+                        }.get(reason, "Asking the model to act..."))
+                        continue
 
                 # Check if plan steps were articulated
-                if task.iteration == 1 and not task.plan_summary and response.content:
+                if re_mode:
+                    pass   # reverse-engineering mode already has its own reviewed plan
+                elif task.iteration == 1 and not task.plan_summary and response.content:
                     extracted_steps = ContextManager.parse_plan_steps(response.content)
                     if extracted_steps:
                         task.plan_summary = response.content
@@ -457,6 +621,20 @@ class AgentLoop:
                             )
                             messages[0] = ChatMessage(role="system", content=compose_system())
                             await self._progress(session.id, "thinking", "Repeating searches - asking the agent to read files instead")
+                        # Edit-loop guard: edits that change nothing are as useless as failing ones
+                        edit_path = str(tc.arguments.get("filepath", ""))
+                        noop_edit = tc.name == "edit_file" and isinstance(tool_result, dict) and tool_result.get("status") == "unchanged"
+                        if noop_edit:
+                            streak = edit_streaks.setdefault(edit_path, [0, "noop"])
+                            streak[0], streak[1] = streak[0] + 1, "noop"
+                            tool_result = {**tool_result, "warning": (
+                                "This edit changed nothing: search_block and replace_block produce identical text. Make the actual change, "
+                                "or if the file is already correct, say so and move on.")}
+                        elif tc.name in ("edit_file", "write_file", "delete_file") and not is_dupe:
+                            edit_streaks.pop(edit_path, None)
+                        if tc.name in MUTATING_TOOLS and not is_dupe and not noop_edit:
+                            counters["mutated"] += 1
+
                         dur = time.time() - start_t
                         tool_exec.status = "completed"
                         tool_exec.output = json.dumps(tool_result) if isinstance(tool_result, dict) else str(tool_result)
@@ -486,29 +664,45 @@ class AgentLoop:
                             "result": tool_result,
                         })
                     except Exception as err:
+                        err_text = str(err)
                         if tc.name == "edit_file":
                             seen_failed_edits.add((tc.name, json.dumps(tc.arguments, sort_keys=True, default=str)))
+                            edit_path = str(tc.arguments.get("filepath", ""))
+                            streak = edit_streaks.setdefault(edit_path, [0, "failed"])
+                            streak[0], streak[1] = streak[0] + 1, "failed"
+                            if streak[0] >= 2:
+                                err_text += (f" [{streak[0]} edits to {edit_path} failed in a row - stop patching blindly: re-read the file with "
+                                             "read_file and copy the exact lines, or rewrite the file with write_file.]")
                         dur = time.time() - start_t
                         tool_exec.status = "failed"
-                        tool_exec.error = str(err)
+                        tool_exec.error = err_text
                         tool_exec.execution_time_seconds = dur
                         db.commit()
 
                         tool_msg = MessageModel(
                             session_id=session.id,
                             role="tool",
-                            content=f"Tool error: {str(err)}",
+                            content=f"Tool error: {err_text}",
                             tool_call_id=tc.id,
                         )
                         db.add(tool_msg)
                         db.commit()
 
-                        messages.append(ChatMessage(role="tool", content=f"Tool error: {str(err)}", tool_call_id=tc.id))
+                        messages.append(ChatMessage(role="tool", content=f"Tool error: {err_text}", tool_call_id=tc.id))
                         await sse_manager.broadcast_event(session.id, "tool_failed", {
                             "tool_call_id": tc.id,
                             "tool_name": tc.name,
-                            "error": str(err),
+                            "error": err_text,
                         })
+
+                # A file we keep failing to edit (or editing to no effect) would burn steps forever - essential with no step limit
+                stuck_edit = next(((p, s) for p, s in edit_streaks.items() if s[0] >= MAX_EDIT_STREAK), None)
+                if stuck_edit:
+                    reason = "changed nothing" if stuck_edit[1][1] == "noop" else "failed"
+                    await self._fail(db, task, session.id, (
+                        f"Agent stopped after {stuck_edit[1][0]} edits to {stuck_edit[0]} that {reason} in a row. Re-read the file and "
+                        "retry with a smaller, exact change, or ask the agent to rewrite the file with write_file."))
+                    return
 
                 # Collect modified files and compile progress notes
                 modified_files = self._files_touched(db, task.id)

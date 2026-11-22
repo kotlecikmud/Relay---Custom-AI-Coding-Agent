@@ -8,6 +8,7 @@ from backend.security.manager import security_manager
 from backend.providers.interface import BaseProvider
 from backend.providers.mock_provider import MockProvider
 from backend.providers.openai_provider import OpenAICompatibleProvider
+from backend.providers.ollama_provider import OllamaProvider, is_ollama_endpoint
 from backend.providers.anthropic_provider import AnthropicProvider
 from backend.providers.base import ChatMessage
 from backend.providers.gemini_provider import (
@@ -186,6 +187,12 @@ class FallbackQueueManager:
                 api_key=key,
                 base_url=acc.base_url or "https://generativelanguage.googleapis.com/v1beta",
                 default_model=acc.default_model or DEFAULT_GEMINI_MODEL,
+            )
+        elif p_name in ("ollama", "local_qwen") and (p_name == "ollama" or is_ollama_endpoint(acc.base_url)):
+            return OllamaProvider(
+                provider_name=p_name,
+                base_url=acc.base_url or "http://localhost:11434",
+                default_model=acc.default_model or "qwen2.5-coder:latest",
             )
         elif p_name in ("openai", "groq", "ollama", "vllm", "lmstudio", "local_qwen"):
             base_url = acc.base_url
