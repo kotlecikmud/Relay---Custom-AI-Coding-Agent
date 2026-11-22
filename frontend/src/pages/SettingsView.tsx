@@ -4,6 +4,7 @@ import { AgentPromptPanel } from '../components/AgentPromptPanel';
 import { AccountModels } from '../components/AccountModels';
 import { LocalAISetup } from '../components/LocalAISetup';
 import { GhidraSettings } from '../components/GhidraSettings';
+import { ReaSettings } from '../components/ReaSettings';
 import {
   Check,
   AlertCircle,
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra' | 'rea'>('queue');
 
   // Workspaces Directory State
   const [currentWorkspacesDir, setCurrentWorkspacesDir] = useState<string>('');
@@ -379,6 +380,14 @@ export const SettingsView: React.FC = () => {
             Ghidra
           </button>
           <button
+            onClick={() => setActiveTab('rea')}
+            className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
+              activeTab === 'rea' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            REA
+          </button>
+          <button
             onClick={() => setActiveTab('workspaces')}
             className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
               activeTab === 'workspaces' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
@@ -577,6 +586,7 @@ export const SettingsView: React.FC = () => {
         {activeTab === 'local-ai' && <LocalAISetup />}
 
         {activeTab === 'ghidra' && <GhidraSettings />}
+        {activeTab === 'rea' && <ReaSettings />}
 
         {/* Tab 2: Workspaces Directory */}
         {activeTab === 'workspaces' && (

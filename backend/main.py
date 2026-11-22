@@ -40,6 +40,12 @@ async def lifespan(_app: FastAPI):
         await ghidra_manager.stop_all()
     except Exception:
         pass
+    # Stop REA MCP server processes (node) so none are left running after the server exits
+    try:
+        from backend.rea_bridge.manager import rea_manager
+        await rea_manager.stop_all()
+    except Exception:
+        pass
 
 
 app = FastAPI(

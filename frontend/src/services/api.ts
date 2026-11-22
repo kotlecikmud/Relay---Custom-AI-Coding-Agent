@@ -128,6 +128,24 @@ export const api = {
   async testGhidra() {
     return parseOrThrow(await fetch(`${API_BASE}/ghidra/test`, { method: 'POST' }));
   },
+  // REA (Reverse Engineer Anything) integration
+  async getReaConfig() {
+    return parseOrThrow(await fetch(`${API_BASE}/rea/config`));
+  },
+  async saveReaConfig(data: Record<string, any>) {
+    const res = await fetch(`${API_BASE}/rea/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
+  async getReaDiagnostics() {
+    return parseOrThrow(await fetch(`${API_BASE}/rea/diagnostics`));
+  },
+  async testRea() {
+    return parseOrThrow(await fetch(`${API_BASE}/rea/test`, { method: 'POST' }));
+  },
   async pauseTask(taskId: string) {
     return fetch(`${API_BASE}/tasks/${taskId}/pause`, { method: 'POST' });
   },

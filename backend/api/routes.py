@@ -25,6 +25,7 @@ from backend.api.schemas import (
     TaskApprovalRequest,
     PlanDecisionRequest,
     GhidraConfigRequest,
+    ReaConfigRequest,
     FileSaveRequest,
     GitCommitRequest,
     GitBranchRequest,
@@ -1101,6 +1102,47 @@ async def ghidra_test(db: DBSession = Depends(get_db)):
         return {"ok": True, "diagnostics": diag, "worker": status}
     except GhidraError as exc:
         return {"ok": False, "diagnostics": diag, "error": str(exc)}
+
+
+# --- REA (Reverse Engineer Anything) integration: an MCP server driven by Relay ---
+@router.get("/rea/config")
+def get_rea_config(db: DBSession = Depends(get_db)):
+    from backend.rea_bridge.manager import load_config
+    return load_config(db).to_public()
+
+
+@router.put("/rea/config")
+async def update_rea_config(req: ReaConfigRequest, db: DBSession = Depends(get_db)):
+    from backend.rea_bridge.manager import save_config
+    return save_config(db, req.model_dump(exclude_unset=True)).to_public()
+
+
+@router.get("/rea/diagnostics")
+async def rea_diagnostics(db: DBSession = Depends(get_db)):
+    """Cheap environment checks (launcher on PATH, Node.js version); does not start REA."""
+    from backend.rea_bridge.manager import load_config, diagnose
+    return await asyncio.to_thread(diagnose, load_config(db))
+
+
+@router.post("/rea/test")
+async def rea_test(db: DBSession = Depends(get_db)):
+    """Starts the REA MCP server (the first run downloads the npm package) and lists its tools."""
+    import tempfile
+    from pathlib import Path as _Path
+    from backend.rea_bridge.manager import load_config, diagnose, rea_manager, ReaError
+    cfg = load_config(db)
+    diag = await asyncio.to_thread(diagnose, cfg)
+    if not diag["ready"]:
+        return {"ok": False, "diagnostics": diag, "error": "; ".join(c["detail"] for c in diag["checks"] if not c["ok"])}
+    bridge = rea_manager.bridge("__settings_test__", _Path(tempfile.gettempdir()), cfg)
+    try:
+        tools = await bridge.tools(refresh=True)
+        info = bridge.server_info()
+        return {"ok": True, "diagnostics": diag, "server": info, "tool_count": len(tools), "tools": sorted(tools)[:200]}
+    except ReaError as exc:
+        return {"ok": False, "diagnostics": diag, "error": str(exc)}
+    finally:
+        await bridge.stop()
 
 
 # --- Local AI runtime setup / diagnostics ---

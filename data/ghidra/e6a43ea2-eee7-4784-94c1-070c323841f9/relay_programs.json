@@ -1,0 +1,23 @@
+{
+  "programs": {
+    "AFWM.DLL": {
+      "source": "E:\\AI_CODING_WORKSPACE\\FUJI_ANALIZA\\AsCom\\AFWM.DLL"
+    },
+    "SimpOut.dll": {
+      "source": "E:\\AI_CODING_WORKSPACE\\FUJI_ANALIZA\\AsCom\\SimpOut.dll"
+    },
+    "ScannerInfo.dll": {
+      "source": "E:\\AI_CODING_WORKSPACE\\FUJI_ANALIZA\\AsCom\\ScannerInfo.dll"
+    },
+    "PrintUnit.dll": {
+      "source": "E:\\AI_CODING_WORKSPACE\\FUJI_ANALIZA\\AsCom\\PrintUnit.dll"
+    },
+    "Ez2Comm1394Dp.exe": {
+      "source": "E:\\AI_CODING_WORKSPACE\\FUJI_ANALIZA\\BIN\\Ez2Comm1394Dp.exe"
+    },
+    "CompFDIA.exe": {
+      "source": "E:\\AI_CODING_WORKSPACE\\FUJI_ANALIZA\\BIN\\CompFDIA.exe"
+    }
+  },
+  "current": "Ez2Comm1394Dp.exe"
+}

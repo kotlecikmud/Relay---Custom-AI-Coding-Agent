@@ -26,6 +26,8 @@ from backend.agent.autonomy import MAX_NUDGES, MUTATING_TOOLS, nudge_message, pa
 from backend.agent.reverse_engineering import REController, PlanDecision, context_budget_chars
 from backend.ghidra_bridge.manager import load_config as load_ghidra_config
 from backend.ghidra_bridge.tools import GhidraToolRunner
+from backend.rea_bridge.manager import load_config as load_rea_config
+from backend.rea_bridge.tools import ReaToolRunner, REA_SYSTEM_NOTE
 from backend.context.manager import ContextManager, AgentPromptSettings
 from backend.context.repo_index import RepoIndexStore
 from backend.api.sse import sse_manager
@@ -113,10 +115,12 @@ class AgentLoop:
             session_id = session.id
             workspace_path = Path(project.path)
             ghidra_cfg = load_ghidra_config(db)
+            rea_cfg = load_rea_config(db)
             re_mode = (session.mode or "standard") == "reverse_engineering"
             tool_executor = ToolExecutor(
                 workspace_path,
                 ghidra=GhidraToolRunner(project.id, workspace_path, ghidra_cfg) if ghidra_cfg.enabled else None,
+                rea=ReaToolRunner(project.id, workspace_path, rea_cfg) if rea_cfg.enabled else None,
             )
 
             if re_mode and not ghidra_cfg.enabled:
@@ -194,7 +198,7 @@ class AgentLoop:
             async def emit(event_type: str, payload: Dict[str, Any]):
                 await sse_manager.broadcast_event(session.id, event_type, {"task_id": task.id, **payload})
 
-            notes: Dict[str, Optional[str]] = {"handoff": None, "wrapup": None, "stuck": None, "steps": None, "ghidra": None, "re": None}
+            notes: Dict[str, Optional[str]] = {"handoff": None, "wrapup": None, "stuck": None, "steps": None, "ghidra": None, "rea": None, "re": None}
             counters = {"dupes": 0, "empty": 0, "lockout": 0, "extensions": 0, "last_progress": 0, "mutated": 0, "nudges": 0}
             edit_streaks: Dict[str, Any] = {}     # filepath -> [consecutive failed/no-op edits, kind]
             MAX_EDIT_STREAK = 6
@@ -202,6 +206,8 @@ class AgentLoop:
                 notes["ghidra"] = ("Ghidra is available through the ghidra_* tools (import and analyze exe/dll/so files, decompile, xrefs, strings, "
                                    "rename, run scripts). Use them whenever the task involves a compiled binary; list_dir/find_files hide "
                                    "binaries, so give ghidra_import the folder or glob.")
+            if rea_cfg.enabled:
+                notes["rea"] = REA_SYSTEM_NOTE
             terminal_command_counts: Dict[str, int] = {}
             EXPLORE_TOOLS = {"search_files", "find_files", "list_dir"}
             MAX_AUTO_EXTENSIONS, AUTO_EXTEND_STEPS, PROGRESS_WINDOW = 2, 30, 15
@@ -403,7 +409,7 @@ class AgentLoop:
 
                 # Ask the model. The router picks the API key, retries, hands off to the next key/provider on
                 # quota / rate-limit / outage, and tells us when that happened.
-                tools_now = get_tool_definitions(ghidra_enabled=ghidra_cfg.enabled, re_mode=re_mode)
+                tools_now = get_tool_definitions(ghidra_enabled=ghidra_cfg.enabled, re_mode=re_mode, rea_enabled=rea_cfg.enabled)
                 if counters["lockout"] > 0:
                     tools_now = [t for t in tools_now if t.name not in EXPLORE_TOOLS]
                     counters["lockout"] -= 1

@@ -1,0 +1,14 @@
+{
+  "programs": {
+    "ScanMain.exe": {
+      "source": "E:\\AI_CODING_WORKSPACE\\FUJI_ANALIZA\\BIN\\ScanMain.exe"
+    },
+    "scanapp.exe": {
+      "source": "E:\\AI_CODING_WORKSPACE\\FUJI_ANALIZA\\BIN\\scanapp.exe"
+    },
+    "ScanLib.dll": {
+      "source": "E:\\AI_CODING_WORKSPACE\\FUJI_ANALIZA\\DLL\\ScanLib.dll"
+    }
+  },
+  "current": "ScanLib.dll"
+}

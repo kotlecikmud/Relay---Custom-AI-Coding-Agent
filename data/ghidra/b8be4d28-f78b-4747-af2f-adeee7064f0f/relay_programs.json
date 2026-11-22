@@ -1,0 +1,89 @@
+{
+  "programs": {
+    "AFWM.DLL": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\AFWM.DLL"
+    },
+    "CBICreateComp.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\CBICreateComp.dll"
+    },
+    "CompDebugLog.DLL": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\CompDebugLog.DLL"
+    },
+    "CompFDIA.exe": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\CompFDIA.exe"
+    },
+    "DDS.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\DDS.dll"
+    },
+    "DispFDIError.DLL": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\DispFDIError.DLL"
+    },
+    "DisplayError.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\DisplayError.dll"
+    },
+    "ErrorInfo.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\ErrorInfo.dll"
+    },
+    "FDIACppAccess.exe": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\FDIACppAccess.exe"
+    },
+    "FDiaCPPCom.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\FDiaCPPCom.dll"
+    },
+    "FrontierInfo.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\FrontierInfo.dll"
+    },
+    "InfoComBase.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\InfoComBase.dll"
+    },
+    "InfoMan.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\InfoMan.dll"
+    },
+    "InfoWindow.exe": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\InfoWindow.exe"
+    },
+    "InputInfo.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\InputInfo.dll"
+    },
+    "PrinterInfo.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\PrinterInfo.dll"
+    },
+    "PrintUnit.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\PrintUnit.dll"
+    },
+    "PrintWorkInfo.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\PrintWorkInfo.dll"
+    },
+    "ProcessorInfo.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\ProcessorInfo.dll"
+    },
+    "ScannerInfo.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\ScannerInfo.dll"
+    },
+    "SimpOut.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\SimpOut.dll"
+    },
+    "StringResCom.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\StringResCom.dll"
+    },
+    "SWSheet.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\SWSheet.dll"
+    },
+    "WindowMan.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\AsCom\\WindowMan.dll"
+    },
+    "ScanMain.exe": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\BIN\\ScanMain.exe"
+    },
+    "Ez2Comm1394Dp.exe": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\BIN\\Ez2Comm1394Dp.exe"
+    },
+    "Ez2DtmApp.exe": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\BIN\\Ez2DtmApp.exe"
+    },
+    "Ez2Comm1394Api.dll": {
+      "source": "E:\\FUJI_RE\\FUJI_ANALIZA\\DLL\\Ez2Comm1394Api.dll"
+    }
+  },
+  "current": "Ez2Comm1394Api.dll"
+}

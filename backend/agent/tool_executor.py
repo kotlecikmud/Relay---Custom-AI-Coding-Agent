@@ -8,6 +8,7 @@ from backend.vcs.manager import GitManager
 from backend.ghidra_bridge.tools import (
     GHIDRA_TOOL_DEFINITIONS, GHIDRA_TOOL_NAMES, GHIDRA_NEEDS_APPROVAL, GhidraToolRunner, describe_ghidra_call,
 )
+from backend.rea_bridge.tools import REA_TOOL_DEFINITIONS, REA_TOOL_NAMES, ReaToolRunner, describe_rea_call
 
 TOOL_DEFINITIONS = [
     ToolDefinition(
@@ -182,11 +183,13 @@ RE_TOOL_DEFINITIONS = [
 RE_TOOL_NAMES = {t.name for t in RE_TOOL_DEFINITIONS}
 
 
-def get_tool_definitions(ghidra_enabled: bool = False, re_mode: bool = False):
-    """Core tools, plus Ghidra tools when enabled, plus the reverse-engineering helpers in RE mode."""
+def get_tool_definitions(ghidra_enabled: bool = False, re_mode: bool = False, rea_enabled: bool = False):
+    """Core tools, plus Ghidra tools when enabled, plus the REA gateway tools, plus the reverse-engineering helpers in RE mode."""
     tools = list(TOOL_DEFINITIONS)
     if ghidra_enabled:
         tools += GHIDRA_TOOL_DEFINITIONS
+    if rea_enabled:
+        tools += REA_TOOL_DEFINITIONS
     if re_mode:
         tools += RE_TOOL_DEFINITIONS
     return tools
@@ -227,7 +230,7 @@ def resolve_tool_name(name: str) -> str:
     if n in TOOL_NAME_ALIASES and n not in {t.name for t in TOOL_DEFINITIONS}:
         return TOOL_NAME_ALIASES[n]
     low = n.lower().replace("-", "_").replace(" ", "_")
-    if low in {t.name for t in TOOL_DEFINITIONS} or low in GHIDRA_TOOL_NAMES or low in RE_TOOL_NAMES:
+    if low in {t.name for t in TOOL_DEFINITIONS} or low in GHIDRA_TOOL_NAMES or low in RE_TOOL_NAMES or low in REA_TOOL_NAMES:
         return low
     if low in TOOL_NAME_ALIASES:
         return TOOL_NAME_ALIASES[low]
@@ -260,6 +263,8 @@ def describe_tool_call(name: str, args: Dict[str, Any]) -> str:
     args = args or {}
     if name in GHIDRA_TOOL_NAMES:
         return describe_ghidra_call(name, args)
+    if name in REA_TOOL_NAMES:
+        return describe_rea_call(name, args)
     if name == "record_finding":
         return f"Recording finding: {str(args.get('key', ''))[:50]}"
     if name == "update_plan_step":
@@ -294,11 +299,12 @@ def describe_tool_call(name: str, args: Dict[str, Any]) -> str:
 
 
 class ToolExecutor:
-    def __init__(self, workspace_path: Path, ghidra: Optional[GhidraToolRunner] = None):
+    def __init__(self, workspace_path: Path, ghidra: Optional[GhidraToolRunner] = None, rea: Optional[ReaToolRunner] = None):
         self.workspace_path = Path(workspace_path).resolve()
         self.fs = FilesystemTools(self.workspace_path)
         self.terminal = TerminalRunner(self.workspace_path)
         self.ghidra = ghidra
+        self.rea = rea
         # name -> async callable(args) for tools that need state owned by the agent loop (database, plan)
         self.local_tools: Dict[str, Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]] = {}
 
@@ -313,6 +319,9 @@ class ToolExecutor:
             return tool_name in ["delete_file", "git_commit"]
         elif approval_mode == "Supervised":
             # Supervised requires approval for terminal commands, file deletions, git commits and arbitrary Ghidra scripts
+            if tool_name in REA_TOOL_NAMES:
+                # rea_call: approval unless REA marks the tool read-only and every path argument stays inside the workspace
+                return self.rea.needs_approval(tool_name, args) if self.rea is not None else False
             return tool_name in ["run_terminal", "delete_file", "git_commit"] or tool_name in GHIDRA_NEEDS_APPROVAL
         return False
 
@@ -368,6 +377,10 @@ class ToolExecutor:
             if self.ghidra is None:
                 raise ValueError("The Ghidra integration is not enabled. Enable it in Settings -> Ghidra (needs a Ghidra install and a JDK).")
             return await self.ghidra.run(tool_name, args)
+        if tool_name in REA_TOOL_NAMES:
+            if self.rea is None:
+                raise ValueError("The REA integration is not enabled. Enable it in Settings -> REA (needs Node.js 22+).")
+            return await self.rea.run(tool_name, args)
         if tool_name in self.local_tools:
             return await self.local_tools[tool_name](args)
         return await asyncio.to_thread(self._execute_blocking, tool_name, args)

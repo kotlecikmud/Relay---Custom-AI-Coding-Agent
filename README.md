@@ -53,6 +53,27 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 Open your browser at `http://localhost:8000`.
 
+## REA (Reverse Engineer Anything) integration
+
+Relay can drive [REA](https://github.com/morluto/rea), an MCP server for reverse engineering native binaries, Electron / JavaScript
+apps, .NET assemblies, firmware, Android apps and recorded traffic. It is separate from the built-in Ghidra tools and can be used with or
+without them.
+
+**Setup.** Install Node.js 22.23+ (provides `npx`), open **Settings -> REA**, tick *Enable*, save and press *Start REA & test*.
+The first start downloads the pinned `rea-agents` package (default `npx -y rea-agents@6.10.1 mcp`; change the version in Settings).
+Native decompilation additionally needs Hopper, Ghidra, IDA or Kuna installed (REA finds them); JavaScript / .NET analysis needs none.
+Headless setups can use `REA_ENABLED=true`, `REA_COMMAND`, `REA_ARGS`.
+
+**How the agent uses it.** REA exposes 260+ tools, so Relay does not put them all into the model's context. Two gateway tools are offered
+instead: `rea_tools` (list / search / describe, read live from the server so new REA releases need no Relay change) and `rea_call`
+(call one REA tool). One REA server process runs per project, started on first use with the workspace as its working directory, and is
+stopped when Relay exits (`backend/rea_bridge/`: a small stdio MCP client, config manager and the gateway).
+
+**Safety.** In *Supervised* mode `rea_call` asks for approval when REA marks the tool destructive (it runs or instruments a target,
+drives a debugger / device, or edits the analysis database), when the tool is unknown, or when an argument is an absolute path outside the
+workspace. *Autonomous* mode does not ask. The agent is told to treat REA output as untrusted data, since it originates from the analysed
+target. REA reads files by absolute path anywhere on the host, so enable it only for projects you trust the agent with.
+
 ## Working in Large Repositories
 
 **Environment understanding.** Before every task the agent scans the workspace once (`backend/context/repo_scanner.py`) and

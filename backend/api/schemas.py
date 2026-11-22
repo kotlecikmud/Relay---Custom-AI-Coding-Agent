@@ -92,6 +92,12 @@ class GhidraConfigRequest(BaseModel):
     max_heap_mb: Optional[int] = None
     projects_dir: Optional[str] = None
 
+class ReaConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    command: Optional[str] = None
+    args: Optional[str] = None
+    call_timeout_seconds: Optional[int] = None
+
 class FileSaveRequest(BaseModel):
     filepath: str
     content: str
