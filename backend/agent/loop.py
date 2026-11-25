@@ -17,12 +17,17 @@ from backend.database.models import (
     Project as ProjectModel,
     SessionLocal,
 )
-from backend.providers.base import ChatMessage, ToolCallRequest
+from backend.providers.base import ChatMessage, ImageAttachment, ToolCallRequest
 from backend.agent.provider_router import ProviderRouter, AllProvidersExhausted
 from backend.agent.tool_executor import (
     ToolExecutor, TOOL_DEFINITIONS, describe_tool_call, get_tool_definitions, resolve_tool_name, normalize_tool_arguments, RE_TOOL_NAMES,
 )
-from backend.agent.autonomy import MAX_NUDGES, MUTATING_TOOLS, nudge_message, passive_reason
+from backend.agent.autonomy import (
+    MAX_NUDGES, MUTATING_TOOLS, claims_no_change_needed, expects_change, nudge_message, passive_reason,
+    terminal_counts_as_work, unchanged_message,
+)
+from backend.tools.venv import venv_note
+from backend.agent.loop_guard import CallOutcome, LoopGuard, call_signature
 from backend.agent.reverse_engineering import REController, PlanDecision, context_budget_chars
 from backend.ghidra_bridge.manager import load_config as load_ghidra_config
 from backend.ghidra_bridge.tools import GhidraToolRunner
@@ -34,11 +39,17 @@ from backend.api.sse import sse_manager
 
 logger = logging.getLogger(__name__)
 
+_INTERRUPTED = object()   # marker: a model call was dropped because the user paused / cancelled
+
 class AgentLoop:
     def __init__(self, task_id: str):
         self.task_id = task_id
         self._cancel_requested = False
         self._pause_requested = False
+        self._interrupt = asyncio.Event()          # set by pause / cancel: aborts a model call that is in flight
+        self._resume_event = asyncio.Event()       # cleared while paused; the loop sleeps on it at its checkpoints
+        self._resume_event.set()
+        self._tool_executor: Optional[ToolExecutor] = None
         self._pending_approval_event = asyncio.Event()
         self._approval_decision: Optional[str] = None # "approved", "rejected", "cancelled"
         self._plan_event = asyncio.Event()
@@ -46,9 +57,17 @@ class AgentLoop:
         self._awaiting_plan = False
 
     def cancel(self):
+        """Stop NOW: wake everything that waits and kill the command that is running."""
         self._cancel_requested = True
         self._pending_approval_event.set()
         self._plan_event.set()
+        self._resume_event.set()
+        self._interrupt.set()
+        if self._tool_executor is not None:
+            try:
+                self._tool_executor.terminal.kill_running()
+            except Exception:
+                logger.exception("Could not stop the running command")
 
     def submit_plan_decision(self, decision: str, comments: str = "", steps: Optional[List[str]] = None) -> bool:
         """Reverse-engineering mode: the user's answer to the proposed plan. False if no plan is being reviewed."""
@@ -71,10 +90,59 @@ class AgentLoop:
         return self._plan_decision
 
     def pause(self):
+        """Pause NOW: a model call that is in flight is dropped (and redone on resume); the loop parks at its next checkpoint."""
         self._pause_requested = True
+        self._resume_event.clear()
+        self._interrupt.set()
 
     def resume(self):
         self._pause_requested = False
+        if not self._cancel_requested:
+            self._interrupt.clear()
+        self._resume_event.set()
+
+    async def _interruptible(self, coro):
+        """Await `coro`, but give up as soon as pause / cancel is requested. Returns _INTERRUPTED in that case."""
+        if self._interrupt.is_set():
+            coro.close()
+            return _INTERRUPTED
+        work = asyncio.ensure_future(coro)
+        waiter = asyncio.ensure_future(self._interrupt.wait())
+        try:
+            await asyncio.wait({work, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            work.cancel()
+            waiter.cancel()
+            raise
+        if work.done():
+            waiter.cancel()
+            return work.result()
+        work.cancel()
+        try:
+            await work
+        except BaseException:
+            pass
+        return _INTERRUPTED
+
+    async def _checkpoint(self, db: DBSession, task: TaskModel, session_id: str) -> None:
+        """If paused, park here (status Paused) until resumed or cancelled."""
+        if not self._pause_requested or self._cancel_requested:
+            return
+        task.status = "Paused"
+        db.commit()
+        await sse_manager.broadcast_event(session_id, "task_status", {"task_id": task.id, "status": "Paused"})
+        await self._progress(session_id, "idle")
+        await self._resume_event.wait()
+        if self._cancel_requested:
+            return
+        task.status = "Running"
+        db.commit()
+        await sse_manager.broadcast_event(session_id, "task_status", {"task_id": task.id, "status": "Running"})
+
+    async def _finish_cancelled(self, db: DBSession, task: TaskModel, session_id: str) -> None:
+        task.status = "Cancelled"
+        db.commit()
+        await sse_manager.broadcast_event(session_id, "task_status", {"task_id": task.id, "status": "Cancelled"})
 
     def submit_approval(self, decision: str):
         self._approval_decision = decision
@@ -122,6 +190,8 @@ class AgentLoop:
                 ghidra=GhidraToolRunner(project.id, workspace_path, ghidra_cfg) if ghidra_cfg.enabled else None,
                 rea=ReaToolRunner(project.id, workspace_path, rea_cfg) if rea_cfg.enabled else None,
             )
+
+            self._tool_executor = tool_executor
 
             if re_mode and not ghidra_cfg.enabled:
                 await self._fail(db, task, session.id, (
@@ -176,15 +246,26 @@ class AgentLoop:
             messages: List[ChatMessage] = [ChatMessage(role="system", content=base_system_prompt)]
             history = db.query(MessageModel).filter(MessageModel.session_id == session.id).order_by(MessageModel.created_at.asc()).all()
             hist_msgs: List[ChatMessage] = []
-            for msg in history:
+            # Only the newest message that carries pictures sends them to the model; resending every old screenshot on every
+            # step would burn the context window. Older ones stay in the transcript as a short note.
+            last_with_images = max((i for i, m_ in enumerate(history) if m_.role == "user" and m_.images), default=-1)
+            for idx_, msg in enumerate(history):
                 tc_objs = None
                 if msg.tool_calls:
                     tc_objs = [ToolCallRequest(**tc) for tc in msg.tool_calls]
+                content_ = msg.content or ""
+                imgs_ = None
+                if msg.role == "user" and msg.images:
+                    if idx_ == last_with_images:
+                        imgs_ = [ImageAttachment(**im) for im in msg.images]
+                    else:
+                        content_ += f"\n[{len(msg.images)} image(s) were attached to this message earlier; they are no longer shown.]"
                 hist_msgs.append(ChatMessage(
                     role=msg.role,
-                    content=msg.content or "",
+                    content=content_,
                     tool_call_id=msg.tool_call_id,
                     tool_calls=tc_objs,
+                    images=imgs_,
                 ))
             messages.extend(ContextManager.sanitize_history(hist_msgs))
 
@@ -198,8 +279,8 @@ class AgentLoop:
             async def emit(event_type: str, payload: Dict[str, Any]):
                 await sse_manager.broadcast_event(session.id, event_type, {"task_id": task.id, **payload})
 
-            notes: Dict[str, Optional[str]] = {"handoff": None, "wrapup": None, "stuck": None, "steps": None, "ghidra": None, "rea": None, "re": None}
-            counters = {"dupes": 0, "empty": 0, "lockout": 0, "extensions": 0, "last_progress": 0, "mutated": 0, "nudges": 0}
+            notes: Dict[str, Optional[str]] = {"handoff": None, "wrapup": None, "stuck": None, "loop": None, "env": venv_note(workspace_path), "steps": None, "ghidra": None, "rea": None, "re": None}
+            counters = {"dupes": 0, "empty": 0, "lockout": 0, "extensions": 0, "last_progress": 0, "mutated": 0, "nudges": 0, "terminal_runs": 0, "verify": 0}
             edit_streaks: Dict[str, Any] = {}     # filepath -> [consecutive failed/no-op edits, kind]
             MAX_EDIT_STREAK = 6
             if ghidra_cfg.enabled and not re_mode:
@@ -215,6 +296,8 @@ class AgentLoop:
             def compose_system() -> str:
                 return "\n\n".join([base_system_prompt, *[n for n in notes.values() if n]])
 
+            messages[0] = ChatMessage(role="system", content=compose_system())   # includes notes known up front (Python environment)
+
             def refresh_system():
                 messages[0] = ChatMessage(role="system", content=compose_system())
 
@@ -226,6 +309,27 @@ class AgentLoop:
             # Identical read-only lookups are answered from "already done" instead of burning a step again
             seen_lookups: set = set()
             seen_failed_edits: set = set()
+            # The earlier output of each read-only / terminal call. Context compaction shortens old tool results, so "see the result
+            # above" is not always true; on the first repeat the real output is handed back instead of a note that points at nothing.
+            lookup_cache: Dict[Any, str] = {}
+            dupe_counts: Dict[Any, int] = {}
+            # General no-progress detector (Standard mode; reverse-engineering mode legitimately re-queries the same analysis state).
+            guard: Optional[LoopGuard] = None if re_mode else LoopGuard()
+
+            def remember_result(key, result) -> None:
+                text = json.dumps(result, default=str) if isinstance(result, dict) else str(result)
+                lookup_cache[key] = ContextManager.truncate_tool_output(text, 6000)
+                dupe_counts.pop(key, None)
+
+            def repeat_payload(key, note: str, **extra) -> Dict[str, Any]:
+                n = dupe_counts[key] = dupe_counts.get(key, 0) + 1
+                payload: Dict[str, Any] = {"duplicate": True, **extra, "note": note}
+                if n == 1 and key in lookup_cache:
+                    payload["previous_result"] = lookup_cache[key]
+                    payload["note"] += " The earlier output is repeated in previous_result because it may have been trimmed from your context; use it."
+                else:
+                    payload["note"] += f" You have now repeated this {n} times. Stop and do something different, or finish with a summary."
+                return payload
             WRITE_TOOLS = {"write_file", "edit_file", "delete_file", "run_terminal", "git_commit"}
 
             def handoff_hook(msgs, from_label, to_label, reason):
@@ -380,16 +484,10 @@ class AgentLoop:
                         await self._progress(session.id, "thinking", f"Making progress - extended step budget to {task.max_iterations}")
                     else:
                         break
-                if self._cancel_requested:
-                    task.status = "Cancelled"
-                    db.commit()
-                    await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Cancelled"})
-                    return
-
                 if self._pause_requested:
-                    task.status = "Paused"
-                    db.commit()
-                    await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Paused"})
+                    await self._checkpoint(db, task, session.id)
+                if self._cancel_requested:
+                    await self._finish_cancelled(db, task, session.id)
                     return
 
                 task.iteration += 1
@@ -416,14 +514,24 @@ class AgentLoop:
                     if counters["lockout"] == 0:
                         notes["stuck"] = None
                         messages[0] = ChatMessage(role="system", content=compose_system())
+                if guard is not None and guard.tools_disabled:
+                    tools_now = []      # force a plain-text answer: say what is done and what blocks you
                 await self._progress(session.id, "thinking", "Thinking...")
                 try:
-                    route = await router.complete(db, compacted_messages, tools_now)
+                    route = await self._interruptible(router.complete(db, compacted_messages, tools_now))
                 except AllProvidersExhausted as exhausted:
                     msg = str(exhausted)
                     if exhausted.not_usable:
                         msg = msg  # already explains which provider is not usable
                     await self._fail(db, task, session.id, msg)
+                    return
+                if route is _INTERRUPTED:
+                    db.rollback()
+                    task.iteration -= 1          # this step never happened; it is redone after a resume
+                    db.commit()
+                    continue
+                if self._cancel_requested:
+                    await self._finish_cancelled(db, task, session.id)
                     return
                 response = route.response
                 await record_route(route)
@@ -433,9 +541,15 @@ class AgentLoop:
                     tc.name = resolve_tool_name(tc.name)
                     tc.arguments = normalize_tool_arguments(tc.name, tc.arguments)
 
+                forced_exit = guard is not None and guard.tools_disabled
+                if forced_exit and response.tool_calls:
+                    # Told to stop calling tools and it did anyway: more steps would only repeat the same thing.
+                    await self._fail(db, task, session.id, guard.stop_message())
+                    return
+
                 # A text-only reply normally ends the task. If the model is refusing ("as an AI I cannot edit files"), pasting code
                 # for the user to apply, announcing work it never does, or answering empty, push it back into using its tools.
-                if not response.tool_calls and current_provider_name != "mock" and counters["nudges"] < MAX_NUDGES:
+                if not response.tool_calls and not forced_exit and current_provider_name != "mock" and counters["nudges"] < MAX_NUDGES:
                     reason = passive_reason(response.content, task.prompt, mutated=counters["mutated"] > 0)
                     if reason:
                         counters["nudges"] += 1
@@ -490,6 +604,23 @@ class AgentLoop:
 
                 # If no tool calls, task is finished!
                 if not response.tool_calls:
+                    if (not re_mode and not forced_exit and current_provider_name != "mock" and not counters["mutated"]
+                            and expects_change(task.prompt) and not claims_no_change_needed(response.content)
+                            and not (counters["terminal_runs"] and terminal_counts_as_work(task.prompt))):
+                        # "Done" without a single change to a task that asks for one: do not accept it.
+                        if counters["verify"] < 2:
+                            counters["verify"] += 1
+                            messages.append(ChatMessage(role="user", content=unchanged_message(counters["verify"])))
+                            await self._progress(session.id, "thinking", "The agent said it was done but changed no files - asking it to apply the change...")
+                            continue
+                        await self._fail(db, task, session.id, (
+                            "The agent reported the task as done, but it did not change any file. Nothing was modified. "
+                            "Try again with a more specific instruction (which file and what to change), or switch to a stronger model."))
+                        return
+                    if forced_exit and not counters["mutated"]:
+                        # The loop guard cut the task short and nothing was changed: do not report that as a success.
+                        await self._fail(db, task, session.id, guard.stop_message())
+                        return
                     task.status = "Completed"
                     task.result_summary = response.content
                     db.commit()
@@ -500,12 +631,19 @@ class AgentLoop:
                     })
                     return
 
+                round_calls: List[CallOutcome] = []
+
                 # Execute requested tools
-                for tc in response.tool_calls:
+                for tc_idx, tc in enumerate(response.tool_calls):
+                    if self._pause_requested:
+                        await self._checkpoint(db, task, session.id)
                     if self._cancel_requested:
-                        task.status = "Cancelled"
+                        # Every tool call needs an answer in the history, or the next request to the provider is rejected.
+                        for skipped in response.tool_calls[tc_idx:]:
+                            db.add(MessageModel(session_id=session.id, role="tool", tool_call_id=skipped.id,
+                                                content="Cancelled by the user before this tool ran."))
                         db.commit()
-                        await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Cancelled"})
+                        await self._finish_cancelled(db, task, session.id)
                         return
 
                     requires_approval = tool_executor.check_requires_approval(tc.name, tc.arguments, session.approval_mode)
@@ -584,35 +722,37 @@ class AgentLoop:
                             terminal_command_counts[command_key] = terminal_command_counts.get(command_key, 0) + 1
                             if terminal_command_counts[command_key] > 1:
                                 is_dupe = True
-                                tool_result = {
-                                    "duplicate": True,
-                                    "blocked": True,
-                                    "note": (
-                                        "This exact terminal command has already been executed in this task and was blocked "
-                                        "from running again. Do not repeat it or reformat it to bypass this guard. "
-                                        "Use the previous output, inspect or change the relevant code, or choose a genuinely "
-                                        "different diagnostic command."
-                                    ),
-                                }
+                                tool_result = repeat_payload(
+                                    lookup_key,
+                                    "This exact terminal command has already been executed in this task and was blocked "
+                                    "from running again. Do not repeat it or reformat it to bypass this guard. "
+                                    "Inspect or change the relevant code, or choose a genuinely different diagnostic command.",
+                                    blocked=True,
+                                )
                             else:
                                 tool_result, file_change = await tool_executor.execute_tool_tracked(tc.name, tc.arguments)
+                                remember_result(lookup_key, tool_result)
                                 counters["last_progress"] = task.iteration
                         elif tc.name in WRITE_TOOLS and tc.name != "run_terminal":
                             seen_lookups.clear()  # the workspace changed, earlier lookups may now differ
+                            if guard is not None:
+                                guard.forget_reads()
                             if tc.name in {"write_file", "edit_file", "delete_file"}:
                                 terminal_command_counts.clear()  # allow diagnostics again after source changes
                             tool_result, file_change = await tool_executor.execute_tool_tracked(tc.name, tc.arguments)
                             counters["last_progress"] = task.iteration
                         elif lookup_key in seen_lookups and tc.name in ("search_files", "find_files", "list_dir", "read_file"):
                             is_dupe = True
-                            tool_result = {
-                                "duplicate": True,
-                                "note": "You already ran this exact call earlier and nothing has changed since; its result is above. "
-                                        "Do not repeat it. Read a promising file with read_file, or use a different query.",
-                            }
+                            tool_result = repeat_payload(
+                                lookup_key,
+                                "You already ran this exact call earlier and nothing has changed since. "
+                                "Do not repeat it. Read a promising file with read_file, or use a different query.",
+                            )
                         else:
                             tool_result = await tool_executor.execute_tool(tc.name, tc.arguments)
                             seen_lookups.add(lookup_key)
+                            if tc.name in ("search_files", "find_files", "list_dir", "read_file"):
+                                remember_result(lookup_key, tool_result)
 
                         # Stuck detection: repeated identical lookups / many empty searches -> withhold search tools
                         counters["dupes"] = counters["dupes"] + 1 if is_dupe else 0
@@ -640,6 +780,17 @@ class AgentLoop:
                             edit_streaks.pop(edit_path, None)
                         if tc.name in MUTATING_TOOLS and not is_dupe and not noop_edit:
                             counters["mutated"] += 1
+                        if tc.name == "run_terminal" and not is_dupe:
+                            counters["terminal_runs"] += 1
+                            fresh_env_note = venv_note(workspace_path)   # a command may have just created the venv
+                            if fresh_env_note != notes["env"]:
+                                notes["env"] = fresh_env_note
+                                refresh_system()
+                        round_calls.append(CallOutcome(
+                            name=tc.name, signature=call_signature(tc.name, tc.arguments), ok=True,
+                            mutating=tc.name in MUTATING_TOOLS or tc.name in WRITE_TOOLS,
+                            duplicate=is_dupe, noop=noop_edit,
+                        ))
 
                         dur = time.time() - start_t
                         tool_exec.status = "completed"
@@ -671,6 +822,10 @@ class AgentLoop:
                         })
                     except Exception as err:
                         err_text = str(err)
+                        round_calls.append(CallOutcome(
+                            name=tc.name, signature=call_signature(tc.name, tc.arguments), ok=False,
+                            mutating=tc.name in MUTATING_TOOLS or tc.name in WRITE_TOOLS,
+                        ))
                         if tc.name == "edit_file":
                             seen_failed_edits.add((tc.name, json.dumps(tc.arguments, sort_keys=True, default=str)))
                             edit_path = str(tc.arguments.get("filepath", ""))
@@ -709,6 +864,19 @@ class AgentLoop:
                         f"Agent stopped after {stuck_edit[1][0]} edits to {stuck_edit[0]} that {reason} in a row. Re-read the file and "
                         "retry with a smaller, exact change, or ask the agent to rewrite the file with write_file."))
                     return
+
+                # Did this round get anywhere? Repeated rounds with nothing new first get a warning, then lose their tools.
+                if guard is not None and round_calls:
+                    verdict = guard.end_round(round_calls)
+                    if verdict.action in ("warn", "disable"):
+                        notes["loop"] = verdict.message
+                        refresh_system()
+                        await self._progress(session.id, "thinking", (
+                            "Repeating the same steps - asking the agent to change approach..." if verdict.action == "warn"
+                            else "Still repeating - asking the agent to explain what blocks it..."))
+                    elif notes["loop"]:
+                        notes["loop"] = None
+                        refresh_system()
 
                 # Collect modified files and compile progress notes
                 modified_files = self._files_touched(db, task.id)

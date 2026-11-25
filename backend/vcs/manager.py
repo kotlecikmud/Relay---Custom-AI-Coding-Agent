@@ -41,16 +41,65 @@ class GitManager:
     def get_repo(path: Path) -> git.Repo:
         return git.Repo(path)
 
+    MAX_UNTRACKED = 500
+    # Untracked folders that are never worth listing file by file (virtual environments are detected separately)
+    _NOISE_DIRS = {"node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", "dist", "build"}
+
     @staticmethod
     def get_status(path: Path) -> Dict[str, Any]:
+        """
+        Branch + changed files, read with `git status` itself so it is always what git would show right now (respects .gitignore,
+        fast even in big trees). Untracked folders come back collapsed by git; they are expanded file by file, except virtual
+        environments and similar noise, which would otherwise bury the list under thousands of entries.
+        """
         if not GitManager.is_git_repo(path):
             return {"is_git": False}
+        from backend.tools.venv import is_venv
+
         repo = git.Repo(path)
-        untracked = repo.untracked_files
-        modified = [item.a_path for item in repo.index.diff(None)]
-        staged = [item.a_path for item in repo.index.diff("HEAD")] if repo.head.is_valid() else []
-        
-        current_branch = None
+        raw = repo.git.status("--porcelain=v1", "-z", "--untracked-files=normal", strip_newline_in_stdout=False)
+        modified: List[str] = []
+        staged: List[str] = []
+        untracked: List[str] = []
+        hidden: List[str] = []
+        parts = raw.split("\0")
+        i = 0
+        while i < len(parts):
+            entry = parts[i]
+            i += 1
+            if len(entry) < 4:
+                continue
+            x, y, name = entry[0], entry[1], entry[3:]
+            if x in "RC":
+                i += 1                                   # the next NUL-separated field is the old path of a rename / copy
+            if x == "?" and y == "?":
+                untracked.append(name)
+                continue
+            if x == "!":
+                continue
+            if x not in " ?":
+                staged.append(name)
+            if y not in " ?":
+                modified.append(name)
+
+        root = Path(path)
+        expanded: List[str] = []
+        for name in untracked:
+            if not name.endswith("/"):
+                expanded.append(name)
+                continue
+            folder = name.rstrip("/")
+            if folder.split("/")[-1] in GitManager._NOISE_DIRS or is_venv(root / folder):
+                hidden.append(name)
+                continue
+            try:
+                listed = repo.git.ls_files("--others", "--exclude-standard", "-z", "--", name).split("\0")
+            except Exception:
+                listed = []
+            expanded.extend(f for f in listed if f)
+        truncated = len(expanded) > GitManager.MAX_UNTRACKED
+        expanded = expanded[: GitManager.MAX_UNTRACKED]
+
         try:
             current_branch = repo.active_branch.name
         except TypeError:
@@ -58,16 +107,16 @@ class GitManager:
         except Exception:
             current_branch = "main"
 
-        branches = [b.name for b in repo.branches]
-
         return {
             "is_git": True,
             "branch": current_branch,
-            "branches": branches,
-            "is_dirty": repo.is_dirty(untracked_files=True),
-            "untracked": untracked,
+            "branches": [b.name for b in repo.branches],
+            "is_dirty": bool(modified or staged or untracked),
+            "untracked": expanded,
             "modified": modified,
             "staged": staged,
+            "untracked_truncated": truncated,
+            "hidden_untracked": hidden,
         }
 
     @staticmethod

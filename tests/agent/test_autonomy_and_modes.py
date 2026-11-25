@@ -89,7 +89,8 @@ async def test_nudging_is_bounded(isolated_db, tmp_path, monkeypatch):
     script = {"agent": [("As an AI I cannot edit files.", [])] * 10}
     await run(isolated_db, monkeypatch, make_router(script), task_id)
     t = task_of(isolated_db, task_id)
-    assert t.status == "Completed" and t.iteration == 4      # 3 nudges, then the answer is accepted
+    # 3 nudges for the refusal, 2 more because "done" without any edit is not accepted, then the task fails honestly
+    assert t.status == "Failed" and t.iteration == 6 and "did not change any file" in t.error_message
 
 
 async def test_questions_are_never_nudged(isolated_db, tmp_path, monkeypatch):

@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session as DBSession
 
@@ -46,6 +47,8 @@ from backend.security.manager import security_manager
 from backend.tools.filesystem import FilesystemTools
 from backend.tools.terminal import TerminalRunner
 from backend.agent.manager import agent_manager
+from backend.agent.images import ImageError, normalize_images
+from backend.api.sse import sse_manager
 from backend.config.settings import settings
 from backend.config.workspace_manager import workspace_manager
 from backend.providers.fallback_queue import fallback_queue_manager
@@ -595,12 +598,22 @@ async def post_message(session_id: str, req: MessageSendRequest, db: DBSession =
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    user_msg = Message(session_id=session.id, role="user", content=req.content)
+    try:
+        images = normalize_images(req.images)
+    except ImageError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    content = (req.content or "").strip()
+    if not content and not images:
+        raise HTTPException(status_code=400, detail="Write a message or attach an image.")
+    if not content:
+        content = "Please look at the attached image(s) and use them as a reference."
+
+    user_msg = Message(session_id=session.id, role="user", content=content, images=images or None)
     db.add(user_msg)
     db.commit()
 
     # Create task & start agent loop
-    task = Task(session_id=session.id, prompt=req.content, status="Created")
+    task = Task(session_id=session.id, prompt=content, status="Created")
     db.add(task)
     db.commit()
     db.refresh(task)
@@ -630,25 +643,45 @@ def handle_plan_decision(task_id: str, req: PlanDecisionRequest):
     return {"status": "ok", "decision": req.decision}
 
 
+_FINISHED_STATUSES = ("Completed", "Failed", "Cancelled")
+
+
+async def _set_task_status(db: DBSession, task_id: str, status: str, only_from=None) -> Optional[Task]:
+    """Write the new status and tell every open browser tab at once, without waiting for the agent loop to notice."""
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task.status in _FINISHED_STATUSES or (only_from is not None and task.status not in only_from):
+        return task
+    task.status = status
+    db.commit()
+    await sse_manager.broadcast_event(task.session_id, "task_status", {"task_id": task.id, "status": status})
+    if status in ("Cancelled", "Paused"):
+        await sse_manager.broadcast_event(task.session_id, "progress", {"task_id": task.id, "phase": "idle", "text": ""})
+    return task
+
+
 @router.post("/tasks/{task_id}/pause")
-def pause_task(task_id: str):
+async def pause_task(task_id: str, db: DBSession = Depends(get_db)):
     loop = agent_manager.get_loop(task_id)
     if loop:
         loop.pause()
+    await _set_task_status(db, task_id, "Paused", only_from=("Running", "Created", "Planning", "Switching provider", "Paused"))
     return {"status": "paused"}
 
 @router.post("/tasks/{task_id}/resume")
-def resume_task(task_id: str):
+async def resume_task(task_id: str, db: DBSession = Depends(get_db)):
     loop = agent_manager.get_loop(task_id)
     if loop:
         loop.resume()
-    return {"status": "resumed"}
+        await _set_task_status(db, task_id, "Running", only_from=("Paused",))
+        return {"status": "resumed"}
+    raise HTTPException(status_code=409, detail="This task is no longer running, so it cannot be resumed. Send the instruction again.")
 
 @router.post("/tasks/{task_id}/cancel")
-def cancel_task(task_id: str):
-    loop = agent_manager.get_loop(task_id)
-    if loop:
-        loop.cancel()
+async def cancel_task(task_id: str, db: DBSession = Depends(get_db)):
+    agent_manager.cancel(task_id)
+    await _set_task_status(db, task_id, "Cancelled")
     return {"status": "cancelled"}
 
 # --- Filesystem & Editor ---
@@ -1431,11 +1464,6 @@ async def get_active_tasks(db: DBSession = Depends(get_db)):
 
 @router.post("/agent/tasks/{task_id}/stop")
 async def stop_agent_task(task_id: str, db: DBSession = Depends(get_db)):
-    async_task = agent_manager._active_tasks.get(task_id)
-    if async_task and not async_task.done():
-        async_task.cancel()
-    t = db.query(Task).filter(Task.id == task_id).first()
-    if t:
-        t.status = "Cancelled"
-        db.commit()
+    agent_manager.cancel(task_id)
+    await _set_task_status(db, task_id, "Cancelled")
     return {"status": "stopped"}

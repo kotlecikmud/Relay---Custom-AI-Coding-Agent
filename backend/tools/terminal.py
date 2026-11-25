@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Dict, Any, Optional
 from backend.security.manager import security_manager
+from backend.tools.venv import apply_venv, find_venv
 
 IS_WINDOWS = os.name == "nt"
 
@@ -61,6 +62,17 @@ def kill_process_tree(process: subprocess.Popen) -> None:
 class TerminalRunner:
     def __init__(self, workspace_path: Path):
         self.workspace_path = Path(workspace_path).resolve()
+        self._process: Optional[subprocess.Popen] = None
+        self._killed_by_user = False
+
+    def kill_running(self) -> bool:
+        """Stop the command that is running right now (Stop button). Safe to call from any thread, no-op when idle."""
+        proc = self._process
+        if proc is None or proc.poll() is not None:
+            return False
+        self._killed_by_user = True
+        kill_process_tree(proc)
+        return True
 
     def _run_blocking(self, command: str, timeout: int, env: Dict[str, str]) -> Dict[str, Any]:
         """
@@ -75,6 +87,7 @@ class TerminalRunner:
         else:
             popen_kwargs["start_new_session"] = True  # own process group for clean cancellation
 
+        self._killed_by_user = False
         process = subprocess.Popen(
             command,
             shell=True,
@@ -85,6 +98,7 @@ class TerminalRunner:
             env=env,
             **popen_kwargs,
         )
+        self._process = process
         try:
             stdout_data, _ = process.communicate(timeout=timeout)
             return {"returncode": process.returncode, "data": stdout_data or b"", "timed_out": False}
@@ -95,6 +109,8 @@ class TerminalRunner:
             except Exception:
                 partial = b""
             return {"returncode": -1, "data": partial or b"", "timed_out": True}
+        finally:
+            self._process = None
 
     async def run_command(
         self,
@@ -139,6 +155,11 @@ class TerminalRunner:
         env["GIT_EDITOR"] = "true"                   # ...or for an editor
         if env_vars:
             env.update(env_vars)
+        # A virtual environment inside the project wins over the system interpreter: python / pip / pytest in the command
+        # resolve to it, and pip refuses to install anywhere else.
+        venv = find_venv(self.workspace_path)
+        if venv is not None:
+            apply_venv(env, venv)
 
         if not self.workspace_path.is_dir():
             return {
@@ -164,6 +185,9 @@ class TerminalRunner:
             output_str = output_str[:max_output_length] + "\n[OUTPUT TRUNCATED DUE TO SIZE LIMIT]"
             truncated = True
 
+        if self._killed_by_user:
+            output_str = (output_str + "\n[Command stopped by the user]").strip()
+            self._killed_by_user = False
         if result["timed_out"]:
             output_str = (output_str + f"\nCommand timed out after {timeout} seconds.").strip()
         return {

@@ -26,4 +26,15 @@ class AgentManager:
     def get_loop(self, task_id: str) -> AgentLoop | None:
         return self._active_loops.get(task_id)
 
+    def cancel(self, task_id: str, grace: float = 4.0) -> bool:
+        """Stop a task right now. The loop is told first (it kills the running command and drops an in-flight model call); if it
+        is stuck in something that cannot be interrupted, the asyncio task is cancelled after `grace` seconds."""
+        loop = self._active_loops.get(task_id)
+        async_task = self._active_tasks.get(task_id)
+        if loop is None or async_task is None or async_task.done():
+            return False
+        loop.cancel()
+        asyncio.get_running_loop().call_later(grace, lambda: None if async_task.done() else async_task.cancel())
+        return True
+
 agent_manager = AgentManager()

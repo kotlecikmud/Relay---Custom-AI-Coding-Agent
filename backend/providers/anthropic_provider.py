@@ -80,6 +80,15 @@ class AnthropicProvider(BaseProvider):
                     })
                 claude_messages.append({"role": "assistant", "content": content_blocks})
             else:
+                if m.images and m.role == "user":
+                    blocks: List[Dict[str, Any]] = [
+                        {"type": "image", "source": {"type": "base64", "media_type": im.mime, "data": im.data}}
+                        for im in m.images
+                    ]
+                    if (m.content or "").strip():
+                        blocks.append({"type": "text", "text": m.content})
+                    claude_messages.append({"role": "user", "content": blocks})
+                    continue
                 if not (m.content or "").strip():
                     continue  # Anthropic rejects empty text blocks
                 claude_messages.append({"role": m.role, "content": m.content})

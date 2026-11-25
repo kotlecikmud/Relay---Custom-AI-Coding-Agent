@@ -142,7 +142,10 @@ class GeminiProvider(BaseProvider):
                     parts.append(part)
                 add("model", parts)
             else:
-                add("user", [{"text": m.content}] if m.content else [])
+                user_parts: List[Dict[str, Any]] = [{"text": m.content}] if m.content else []
+                for im in (m.images or []):
+                    user_parts.append({"inlineData": {"mimeType": im.mime, "data": im.data}})
+                add("user", user_parts)
 
         if not contents:
             contents.append({"role": "user", "parts": [{"text": "Hello"}]})

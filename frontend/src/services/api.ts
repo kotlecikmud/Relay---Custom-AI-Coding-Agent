@@ -1,3 +1,5 @@
+import type { ImageAttachment } from '../types';
+
 const API_BASE = '/api';
 
 // Parse a JSON response, throwing a readable error for HTTP failures (4xx/5xx).
@@ -85,13 +87,13 @@ export const api = {
   },
 
   // Messages & Tasks
-  async sendMessage(sessionId: string, content: string) {
+  async sendMessage(sessionId: string, content: string, images: ImageAttachment[] = []) {
     const res = await fetch(`${API_BASE}/sessions/${sessionId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, images }),
     });
-    return res.json();
+    return parseOrThrow(res);
   },
   async submitApproval(taskId: string, decision: 'approved' | 'rejected' | 'cancelled') {
     const res = await fetch(`${API_BASE}/tasks/${taskId}/approval`, {
@@ -158,8 +160,8 @@ export const api = {
 
   // Files
   async getFiles(projectId: string, subpath: string = '.') {
-    const res = await fetch(`${API_BASE}/projects/${projectId}/files?subpath=${encodeURIComponent(subpath)}`);
-    return res.json();
+    const res = await fetch(`${API_BASE}/projects/${projectId}/files?subpath=${encodeURIComponent(subpath)}`, { cache: 'no-store' });
+    return parseOrThrow(res);
   },
   async getFile(projectId: string, filepath: string) {
     const res = await fetch(`${API_BASE}/projects/${projectId}/file?filepath=${encodeURIComponent(filepath)}`);
@@ -176,8 +178,8 @@ export const api = {
 
   // Git
   async getGitStatus(projectId: string) {
-    const res = await fetch(`${API_BASE}/projects/${projectId}/git/status`);
-    return res.json();
+    const res = await fetch(`${API_BASE}/projects/${projectId}/git/status`, { cache: 'no-store' });
+    return parseOrThrow(res);
   },
   async getGitDiff(projectId: string, cached: boolean = false) {
     const res = await fetch(`${API_BASE}/projects/${projectId}/git/diff?cached=${cached}`);

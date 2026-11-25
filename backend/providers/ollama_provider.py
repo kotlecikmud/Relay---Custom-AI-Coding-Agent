@@ -95,7 +95,10 @@ class OllamaProvider(BaseProvider):
                 else:
                     out.append({"role": "user", "content": f"<tool_response>\n{m.content or ''}\n</tool_response>"})
             else:
-                out.append({"role": m.role, "content": m.content or ""})
+                entry: Dict[str, Any] = {"role": m.role, "content": m.content or ""}
+                if m.images and m.role == "user":
+                    entry["images"] = [im.data for im in m.images]     # Ollama takes raw base64 strings
+                out.append(entry)
         return out
 
     # ---------------------------------------------------------------- call

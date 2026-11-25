@@ -54,6 +54,12 @@ export interface ToolCall {
   arguments: Record<string, any>;
 }
 
+export interface ImageAttachment {
+  mime: string;   // image/png | image/jpeg | image/webp | image/gif
+  data: string;   // base64, without the data: prefix
+  name?: string;
+}
+
 export interface Message {
   id: string;
   session_id: string;
@@ -61,6 +67,7 @@ export interface Message {
   content: string;
   tool_call_id?: string;
   tool_calls?: ToolCall[];
+  images?: ImageAttachment[] | null;
   created_at: string;
 }
 
@@ -101,6 +108,8 @@ export interface GitStatus {
   untracked?: string[];
   modified?: string[];
   staged?: string[];
+  untracked_truncated?: boolean;
+  hidden_untracked?: string[];
 }
 
 export interface UsageRecord {

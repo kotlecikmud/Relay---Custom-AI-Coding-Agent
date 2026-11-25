@@ -78,6 +78,10 @@ class OpenAICompatibleProvider(BaseProvider):
         result = []
         for m in messages:
             msg: Dict[str, Any] = {"role": m.role, "content": m.content}
+            if m.images and m.role == "user":
+                msg["content"] = [{"type": "text", "text": m.content or "(see the attached image)"}] + [
+                    {"type": "image_url", "image_url": {"url": f"data:{im.mime};base64,{im.data}"}} for im in m.images
+                ]
             if m.tool_call_id:
                 msg["tool_call_id"] = m.tool_call_id
             if m.tool_calls:

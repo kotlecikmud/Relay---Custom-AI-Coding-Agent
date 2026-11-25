@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { useAppStore } from '../stores/useAppStore';
 import { api } from '../services/api';
+import { syncWorkspace } from '../utils/workspaceSync';
 import { LeftSidebar } from '../components/LeftSidebar';
 import { CenterWorkspace } from '../components/CenterWorkspace';
 import { RightPanel } from '../components/RightPanel';
@@ -95,6 +96,24 @@ export const WorkspaceLayout: React.FC = () => {
       setGitDiff(res.diff || '');
     });
   }, [activeProject]);
+
+  // Keep the file tree and the Git tab in step with the disk: files also change outside the agent (the user's editor, a build,
+  // a git command in a terminal), so refresh when the window regains focus and every few seconds while it is visible.
+  useEffect(() => {
+    if (!activeProject) return;
+    const projectId = activeProject.id;
+    const refresh = () => {
+      if (!document.hidden) syncWorkspace(projectId).catch(() => {});
+    };
+    const timer = window.setInterval(refresh, 4000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [activeProject?.id]);
 
   // Load session history & establish SSE stream
   useEffect(() => {
@@ -252,11 +271,8 @@ export const WorkspaceLayout: React.FC = () => {
         /* ignore malformed event */
       }
       // Refresh files and git status on tool completions
-      if (activeProject) {
-        api.getFiles(activeProject.id).then((res) => setFileTree(res.tree || []));
-        api.getGitStatus(activeProject.id).then((status) => setGitStatus(status));
-        api.getGitDiff(activeProject.id).then((res) => setGitDiff(res.diff || ''));
-      }
+      const project = useAppStore.getState().activeProject;
+      if (project) syncWorkspace(project.id).catch(() => {});
     });
 
     // Safety net: if an SSE event is ever missed, re-sync the task status from the server.

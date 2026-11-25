@@ -255,8 +255,13 @@ class ContextManager:
         return out
 
     @staticmethod
+    def _task_user(users: List[ChatMessage]) -> Optional[ChatMessage]:
+        """The latest message the person actually wrote. Harness nudges are also 'user' messages and must not push it out."""
+        return next((u for u in reversed(users) if not (u.content or "").lstrip().startswith("[Harness]")), None)
+
+    @staticmethod
     def _size(m: ChatMessage) -> int:
-        size = len(m.content or "")
+        size = len(m.content or "") + 4000 * len(m.images or [])   # a picture costs roughly 1-1.5k tokens
         for tc in m.tool_calls or []:
             size += len(json.dumps(tc.arguments, default=str)) + len(tc.name)
         return size
@@ -331,7 +336,8 @@ class ContextManager:
         notes = system_msgs[1:]            # e.g. the "earlier turns were compacted" digest
         rest = [m for m in messages if m.role != "system"]
         users = [m for m in rest if m.role == "user"]
-        pinned = {id(users[0]), id(users[-1])} if users else set()   # the task description is never dropped
+        task_user = ContextManager._task_user(users)
+        pinned = {id(users[0]), id(users[-1])} | ({id(task_user)} if task_user else set()) if users else set()   # the task description is never dropped
         groups = ContextManager._group_rounds(rest)
 
         def shrink(m: ChatMessage, last: bool) -> ChatMessage:
@@ -408,9 +414,12 @@ class ContextManager:
         rest = [m for m in messages if m.role != "system"]
         users = [m for m in rest if m.role == "user"]
         first_user, last_user = (users[0], users[-1]) if users else (None, None)
+        task_user = ContextManager._task_user(users)
+        if task_user is first_user or task_user is last_user:
+            task_user = None
 
         groups = ContextManager._group_rounds(rest)
-        pinned = [m for m in (system_msg, first_user, last_user) if m is not None]
+        pinned = [m for m in (system_msg, first_user, task_user, last_user) if m is not None]
         budget = int(max_tokens * 4 * 0.85) - sum(size(m) for m in pinned)
 
         kept: List[List[ChatMessage]] = []
@@ -446,6 +455,8 @@ class ContextManager:
             out.append(first_user)
         note = "[Note: Earlier conversation turns were compacted to conserve context window.] " + ContextManager._digest(dropped)
         out.append(ChatMessage(role="system", content=note.strip()))
+        if task_user and id(task_user) not in kept_ids:
+            out.append(task_user)
         if last_user and id(last_user) not in kept_ids and last_user is not first_user:
             out.append(last_user)
         out.extend(shortened)

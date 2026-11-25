@@ -83,6 +83,8 @@ class Message(Base):
     content = Column(Text, nullable=False)
     tool_call_id = Column(String(255), nullable=True)
     tool_calls = Column(JSON, nullable=True)
+    # Pictures attached to a user message: [{"mime": "image/png", "data": "<base64>", "name": "shot.png"}]
+    images = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=get_utc_now)
 
     session = relationship("Session", back_populates="messages")
@@ -279,6 +281,7 @@ _ADDED_COLUMNS = [
     ("sessions", "mode", "VARCHAR(32) DEFAULT 'standard'"),
     ("sessions", "unlimited_steps", "BOOLEAN DEFAULT 0"),
     ("sessions", "re_state", "JSON"),
+    ("messages", "images", "JSON"),
     ("usage_records", "account_id", "VARCHAR"),
     ("provider_accounts", "limits_info", "JSON"),
     ("provider_accounts", "rate_limit_delay_seconds", "FLOAT"),

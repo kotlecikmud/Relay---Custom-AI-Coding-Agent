@@ -45,6 +45,48 @@ MUTATING_TOOLS = {
 }
 
 
+# Verbs that mean "the files should be different afterwards" (narrower than _ACTION: analysing / researching changes nothing)
+_CHANGE = re.compile(
+    r"\b(fix|update|edit|change|modify|implement|add|create|write|refactor|remove|delete|rename|rewrite|patch|apply|build|generate|"
+    r"integrate|install|configure|migrate|convert|replace|improve|optimi[sz]e|resolve|correct|extend|allow|enable|disable|toggle|"
+    r"port|make|set up|reimplement|move|split|merge|clean up|redesign|restyle|translate)\b", re.IGNORECASE)
+_INFO_START = re.compile(r"^\s*(what|why|how|where|when|who|which|explain|describe|summari[sz]e|list|show me|tell me|walk me)\b", re.IGNORECASE)
+_STRONG = re.compile(r"\b(fix|implement|add|create|write|refactor|remove|delete|rename|rewrite|patch|update|change|edit|modify|replace|migrate|convert|make)\b", re.IGNORECASE)
+# Tasks that are done by running commands, so "no file edited" is not a sign of failure
+_COMMAND_TASK = re.compile(r"\b(run|execute|start|launch|install|test|pytest|build|compile|deploy|serve|npm|pip|git|commit|push|pull|clone|init|set up|setup|venv|lint|format|configure)\b", re.IGNORECASE)
+_NO_CHANGE = re.compile(r"^\W*(no (code |file )?changes? (are |is )?(needed|required|necessary)|nothing (needs|to) (to )?(be )?chang)", re.IGNORECASE)
+
+
+def expects_change(task_prompt: str) -> bool:
+    """The task asks for files to be changed (as opposed to a question, an explanation or an analysis)."""
+    text = task_prompt or ""
+    if not _CHANGE.search(text):
+        return False
+    if _INFO_START.match(text) and not _STRONG.search(text):
+        return False
+    return True
+
+
+def terminal_counts_as_work(task_prompt: str) -> bool:
+    return bool(_COMMAND_TASK.search(task_prompt or ""))
+
+
+def claims_no_change_needed(reply: Optional[str]) -> bool:
+    return bool(_NO_CHANGE.match((reply or "").strip()))
+
+
+def unchanged_message(attempt: int) -> str:
+    """Sent when the model says it is finished but no file was modified although the task asks for a change."""
+    return (
+        "[Harness] You said the task is done, but you have not modified any file in this task, and the task asks for a change. "
+        "Do not report success for work that was not done. Apply the change now with edit_file (targeted) or write_file (new/whole "
+        "file) and then verify it. If the code ALREADY does what was asked, quote the exact existing lines that prove it and start "
+        "your reply with 'NO CHANGES NEEDED:'. "
+        + ("This is your last chance: either call a tool that changes a file now, or start with 'NO CHANGES NEEDED:' and justify it."
+           if attempt >= 2 else "")
+    ).strip()
+
+
 def wants_action(task_prompt: str) -> bool:
     return bool(_ACTION.search(task_prompt or ""))
 

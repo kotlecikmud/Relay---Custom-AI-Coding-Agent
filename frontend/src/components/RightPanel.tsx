@@ -23,8 +23,11 @@ import {
   ArrowLeftRight,
   PanelRightClose,
   Terminal,
+  ImagePlus,
+  X,
 } from 'lucide-react';import { buildChatItems, describeCall, summarizeActivity } from './chatActivity';
-import type { ProviderAccountInfo } from '../types';
+import type { ProviderAccountInfo, ImageAttachment } from '../types';
+import { fileToAttachment, toDataUrl, MAX_IMAGES } from '../utils/images';
 import { PlanCard } from './PlanCard';
 
 const summarizeArgs = (args: unknown): string => {
@@ -126,6 +129,9 @@ export const RightPanel: React.FC = () => {
   const [consoleSearch, setConsoleSearch] = useState('');
   const [inputPrompt, setInputPrompt] = useState('');
   const [sending, setSending] = useState(false);
+  const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [availableProviders, setAvailableProviders] = useState<string[]>(['mock']);
   const [fallbackAccounts, setFallbackAccounts] = useState<ProviderAccountInfo[]>([]);
   const [checkpoints, setCheckpoints] = useState<any[]>([]);
@@ -248,21 +254,61 @@ export const RightPanel: React.FC = () => {
     }
   }, [activeTask?.id, activeTab]);
 
+  const addFiles = async (files: File[]) => {
+    const images = files.filter((f) => f.type.startsWith('image/'));
+    if (!images.length) return;
+    setAttachError(null);
+    const room = MAX_IMAGES - attachments.length;
+    if (room <= 0) {
+      setAttachError(`You can attach up to ${MAX_IMAGES} images.`);
+      return;
+    }
+    if (images.length > room) setAttachError(`Only ${MAX_IMAGES} images fit in one message; extra ones were skipped.`);
+    const added: ImageAttachment[] = [];
+    for (const f of images.slice(0, room)) {
+      try {
+        added.push(await fileToAttachment(f));
+      } catch (err: any) {
+        setAttachError(err?.message || 'Could not attach that image.');
+      }
+    }
+    if (added.length) setAttachments((prev) => [...prev, ...added].slice(0, MAX_IMAGES));
+  };
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'));
+    if (files.length) {
+      e.preventDefault();      // a pasted screenshot is an attachment, not text
+      void addFiles(files);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'));
+    if (files.length) {
+      e.preventDefault();
+      void addFiles(files);
+    }
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeSession || !inputPrompt.trim() || sending) return;
+    if (!activeSession || (!inputPrompt.trim() && attachments.length === 0) || sending) return;
 
     const promptText = inputPrompt.trim();
-    setInputPrompt('');
+    const sentImages = attachments;
     setSending(true);
+    setAttachError(null);
 
     try {
-      const res = await api.sendMessage(activeSession.id, promptText);
+      const res = await api.sendMessage(activeSession.id, promptText, sentImages);
+      setInputPrompt('');
+      setAttachments([]);
       const sent = res?.message;
       addMessage(
         sent && typeof sent === 'object' && sent.role
           ? sent
-          : ({ id: `local-${Date.now()}`, role: 'user', content: promptText } as any)
+          : ({ id: `local-${Date.now()}`, role: 'user', content: promptText, images: sentImages } as any)
       );
       if (res?.task) {
         // The SSE stream may already have delivered a newer status for this task; don't overwrite it.
@@ -278,10 +324,34 @@ export const RightPanel: React.FC = () => {
           });
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to send message', err);
+      setAttachError(err?.message || 'Failed to send the message.');   // the draft and images stay in the box
     } finally {
       setSending(false);
+    }
+  };
+
+  // Pause / resume / stop: the button reacts at once (optimistic status); the server confirms through the event stream and the
+  // status is put back if the request fails.
+  const controlTask = async (action: 'pause' | 'resume' | 'cancel') => {
+    const task = useAppStore.getState().activeTask;
+    if (!task) return;
+    const previous = task.status;
+    const next = { pause: 'Paused', resume: 'Running', cancel: 'Cancelled' }[action];
+    setActiveTask({ ...task, status: next } as any);
+    if (action !== 'resume') useAppStore.getState().setLiveStatus(null);
+    try {
+      const res = await (action === 'pause' ? api.pauseTask(task.id) : action === 'resume' ? api.resumeTask(task.id) : api.cancelTask(task.id));
+      if (!res.ok) {
+        let detail = `Could not ${action} the task.`;
+        try { detail = (await res.json())?.detail || detail; } catch { /* no body */ }
+        throw new Error(detail);
+      }
+    } catch (err) {
+      const now = useAppStore.getState().activeTask;
+      if (now && now.id === task.id) setActiveTask({ ...now, status: previous } as any);
+      alert(err instanceof Error ? err.message : `Could not ${action} the task.`);
     }
   };
 
@@ -545,7 +615,7 @@ export const RightPanel: React.FC = () => {
             <div className="flex items-center gap-1">
               {activeTask.status === 'Running' && (
                 <button
-                  onClick={() => api.pauseTask(activeTask.id)}
+                  onClick={() => controlTask('pause')}
                   className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-white"
                   title="Pause Task"
                 >
@@ -554,7 +624,7 @@ export const RightPanel: React.FC = () => {
               )}
               {activeTask.status === 'Paused' && (
                 <button
-                  onClick={() => api.resumeTask(activeTask.id)}
+                  onClick={() => controlTask('resume')}
                   className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-white"
                   title="Resume Task"
                 >
@@ -563,7 +633,7 @@ export const RightPanel: React.FC = () => {
               )}
               {['Running', 'Paused', 'Awaiting approval', 'Awaiting plan approval', 'Planning'].includes(activeTask.status) && (
                 <button
-                  onClick={() => api.cancelTask(activeTask.id)}
+                  onClick={() => controlTask('cancel')}
                   className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-red-400"
                   title="Cancel Task"
                 >
@@ -707,6 +777,15 @@ export const RightPanel: React.FC = () => {
                       </>
                     )}
                   </div>
+                  {msg.role === 'user' && Array.isArray(msg.images) && msg.images.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {msg.images.map((im: ImageAttachment, i: number) => (
+                        <a key={i} href={toDataUrl(im)} target="_blank" rel="noreferrer" title={im.name || 'attached image'}>
+                          <img src={toDataUrl(im)} alt={im.name || 'attached image'} className="max-h-32 max-w-[10rem] rounded border border-slate-700 object-cover" />
+                        </a>
+                      ))}
+                    </div>
+                  )}
                   <div className="prose prose-invert prose-xs max-w-none break-words">
                     <ReactMarkdown>{msg.content}</ReactMarkdown>
                   </div>
@@ -753,12 +832,47 @@ export const RightPanel: React.FC = () => {
           </div>
 
           {/* Input Form */}
-          <form onSubmit={handleSendMessage} className="p-3 border-t border-slate-800 bg-slate-900/40">
+          <form
+            onSubmit={handleSendMessage}
+            onDragOver={(e) => e.dataTransfer?.types?.includes('Files') && e.preventDefault()}
+            onDrop={handleDrop}
+            className="p-3 border-t border-slate-800 bg-slate-900/40"
+          >
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap gap-2 mb-2">
+                {attachments.map((im, i) => (
+                  <div key={i} className="relative group">
+                    <img src={toDataUrl(im)} alt={im.name || 'attachment'} className="h-14 w-14 object-cover rounded border border-slate-700" />
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
+                      className="absolute -top-1.5 -right-1.5 bg-slate-800 border border-slate-600 text-slate-300 hover:text-white rounded-full p-0.5"
+                      title="Remove image"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {attachError && <p className="text-[11px] text-amber-400 mb-1.5">{attachError}</p>}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                void addFiles(Array.from(e.target.files || []));
+                e.target.value = '';
+              }}
+            />
             <div className="relative">
               <textarea
                 rows={3}
                 value={inputPrompt}
                 onChange={(e) => setInputPrompt(e.target.value)}
+                onPaste={handlePaste}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -766,11 +880,20 @@ export const RightPanel: React.FC = () => {
                   }
                 }}
                 placeholder="Assign development task, ask to refactor, run tests, or modify code..."
-                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 pr-10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 resize-none"
+                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 pr-16 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 resize-none"
               />
               <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={attachments.length >= MAX_IMAGES}
+                title="Attach reference images (or paste / drop them here)"
+                className="absolute right-9 bottom-3.5 text-slate-400 hover:text-slate-200 disabled:opacity-40 p-1"
+              >
+                <ImagePlus className="w-4 h-4" />
+              </button>
+              <button
                 type="submit"
-                disabled={!inputPrompt.trim() || sending}
+                disabled={(!inputPrompt.trim() && attachments.length === 0) || sending}
                 className="absolute right-2.5 bottom-3.5 text-indigo-400 hover:text-indigo-300 disabled:opacity-40 p-1"
               >
                 <Send className="w-4 h-4" />

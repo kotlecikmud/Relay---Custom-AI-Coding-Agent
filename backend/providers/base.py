@@ -16,11 +16,18 @@ class ToolCallRequest(BaseModel):
     # replayed natively after a handoff (e.g. Gemini needs its own thought signatures).
     origin_provider: Optional[str] = None
 
+class ImageAttachment(BaseModel):
+    """A picture the person attached to a message (reference screenshot, mock-up, error dialog ...)."""
+    mime: str            # image/png | image/jpeg | image/webp | image/gif
+    data: str            # base64, no "data:" prefix
+    name: Optional[str] = None
+
 class ChatMessage(BaseModel):
     role: str # system, user, assistant, tool
     content: str
     tool_call_id: Optional[str] = None
     tool_calls: Optional[List[ToolCallRequest]] = None
+    images: Optional[List[ImageAttachment]] = None
 
 class UsageInfo(BaseModel):
     prompt_tokens: int = 0

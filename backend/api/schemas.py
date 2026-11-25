@@ -73,8 +73,14 @@ class SessionUpdateRequest(BaseModel):
     mode: Optional[str] = None
     unlimited_steps: Optional[bool] = None
 
+class ImageIn(BaseModel):
+    mime: str
+    data: str                      # base64 (a "data:image/png;base64," prefix is tolerated)
+    name: Optional[str] = None
+
 class MessageSendRequest(BaseModel):
-    content: str
+    content: str = ""
+    images: Optional[List[ImageIn]] = None
 
 class TaskApprovalRequest(BaseModel):
     decision: str # "approved", "rejected", "cancelled"

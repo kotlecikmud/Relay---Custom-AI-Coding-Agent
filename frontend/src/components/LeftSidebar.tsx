@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useAppStore } from '../stores/useAppStore';
 import { api } from '../services/api';
+import { syncWorkspace } from '../utils/workspaceSync';
 import { Folder, FileCode, ChevronRight, ChevronDown, GitBranch, Plus, MessageSquare, Trash2, RefreshCw, PanelLeftClose } from 'lucide-react';
 import type { FileItem } from '../types';
 
@@ -13,7 +14,6 @@ export const LeftSidebar: React.FC = () => {
     gitStatus,
     openFile,
     setGitBase,
-    setGitStatus,
     setActiveSession,
     setSessions,
     toggleLeftSidebar,
@@ -62,8 +62,22 @@ export const LeftSidebar: React.FC = () => {
     }
   };
 
-  const refreshGit = () => {
-    if (activeProject) api.getGitStatus(activeProject.id).then(setGitStatus).catch(() => {});
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+
+  // Re-reads the file tree AND the git status from disk, and tells open diffs to re-read their baseline.
+  const refreshGit = async () => {
+    if (!activeProject || refreshing) return;
+    setRefreshing(true);
+    setRefreshError(null);
+    try {
+      await syncWorkspace(activeProject.id);
+      useAppStore.getState().invalidateGitBases();
+    } catch (err) {
+      setRefreshError(err instanceof Error ? err.message : 'Could not refresh.');
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const GitFileRow: React.FC<{ path: string; marker: string; color: string }> = ({ path, marker, color }) => (
@@ -130,7 +144,15 @@ export const LeftSidebar: React.FC = () => {
       {/* Tab Content */}
       <div className="flex-1 overflow-y-auto p-2">
         {activeTab === 'files' && (
-          <div className="space-y-0.5">{renderTree(fileTree)}</div>
+          <div className="space-y-0.5">
+            <div className="flex items-center justify-between px-1 pb-1">
+              <span className="text-[10px] uppercase font-semibold text-slate-500">Files</span>
+              <button onClick={refreshGit} disabled={refreshing} className="text-slate-500 hover:text-slate-200 p-0.5" title="Refresh file tree">
+                <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+            {renderTree(fileTree)}
+          </div>
         )}
 
         {activeTab === 'git' && (
@@ -146,10 +168,19 @@ export const LeftSidebar: React.FC = () => {
             <div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-500 uppercase font-semibold text-[10px]">Changed Files</span>
-                <button onClick={refreshGit} className="text-slate-500 hover:text-slate-200 p-0.5" title="Refresh">
-                  <RefreshCw className="w-3 h-3" />
+                <button onClick={refreshGit} disabled={refreshing} className="text-slate-500 hover:text-slate-200 p-0.5" title="Refresh">
+                  <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
                 </button>
               </div>
+              {refreshError && <p className="text-[11px] text-amber-400 mt-1">{refreshError}</p>}
+              {gitStatus?.hidden_untracked && gitStatus.hidden_untracked.length > 0 && (
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Not listed (environment / build folders): {gitStatus.hidden_untracked.join(', ')} - add them to .gitignore.
+                </p>
+              )}
+              {gitStatus?.untracked_truncated && (
+                <p className="text-[10px] text-slate-500 mt-1">Only the first untracked files are listed.</p>
+              )}
               {gitStatus?.modified && gitStatus.modified.length > 0 ? (
                 <div className="mt-1 space-y-0.5">
                   {gitStatus.modified.map((f) => (
