@@ -62,6 +62,8 @@ class Session(Base):
     mode = Column(String(32), default="standard")
     # True = no step limit (the 60-step budget and its two +30 auto-extensions are not applied)
     unlimited_steps = Column(Boolean, default=False)
+    # Custom step limit for this session (whole number). NULL = the default from Settings, else the built-in 60 (+30 +30 auto-extension).
+    step_limit = Column(Integer, nullable=True)
     # Reverse-engineering state: objective, documentation digest, approved plan with per-step status
     re_state = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=get_utc_now)
@@ -263,9 +265,15 @@ class ProviderAccount(Base):
     rate_limit_delay_seconds = Column(Float, default=2.0)
     rate_limit_delay_manual = Column(Boolean, default=False)
     rate_limit_delay_updated_at = Column(DateTime(timezone=True), default=get_utc_now)
+    # Learned pacing (auto mode). `rate_limit_delay_seconds` is the learned LIMIT = median of the last 200 delays that did not
+    # trigger a rate limit (`rate_limit_samples`). `rate_limit_probe_seconds` is the delay actually used between calls: it is
+    # lowered by 0.1 s after every 10 good calls and raised by 0.2 s whenever a rate limit happens. Never reset by the clock.
+    rate_limit_samples = Column(JSON, nullable=True)
+    rate_limit_probe_seconds = Column(Float, nullable=True)
+    rate_limit_ok_streak = Column(Integer, default=0)
     last_call_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=get_utc_now)
-    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
 
 # Engine & Session Setup
 engine = create_engine(
@@ -280,6 +288,7 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 _ADDED_COLUMNS = [
     ("sessions", "mode", "VARCHAR(32) DEFAULT 'standard'"),
     ("sessions", "unlimited_steps", "BOOLEAN DEFAULT 0"),
+    ("sessions", "step_limit", "INTEGER"),
     ("sessions", "re_state", "JSON"),
     ("messages", "images", "JSON"),
     ("usage_records", "account_id", "VARCHAR"),
@@ -288,7 +297,10 @@ _ADDED_COLUMNS = [
     ("provider_accounts", "rate_limit_delay_manual", "BOOLEAN"),
     ("provider_accounts", "rate_limit_delay_updated_at", "DATETIME"),
     ("provider_accounts", "last_call_at", "DATETIME"),
-]
+    ("provider_accounts", "rate_limit_samples", "JSON"),
+    ("provider_accounts", "rate_limit_probe_seconds", "FLOAT"),
+    ("provider_accounts", "rate_limit_ok_streak", "INTEGER DEFAULT 0"),
+]
 
 def _ensure_columns():
     insp = inspect(engine)

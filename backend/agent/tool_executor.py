@@ -368,9 +368,28 @@ class ToolExecutor:
         }
         return result, change
 
+    # Required arguments per tool. A model reply that was cut off (output token limit) or a weak model often leaves one out;
+    # "Tool error: 'filepath'" tells nobody anything, so say exactly what is missing.
+    REQUIRED_ARGS = {
+        "read_file": ("filepath",), "write_file": ("filepath", "content"),
+        "edit_file": ("filepath", "search_block", "replace_block"), "delete_file": ("filepath",),
+        "search_files": ("pattern",), "find_files": ("pattern",), "run_terminal": ("command",), "git_commit": ("message",),
+    }
+
+    @classmethod
+    def validate_args(cls, tool_name: str, args: Dict[str, Any]) -> None:
+        missing = [k for k in cls.REQUIRED_ARGS.get(tool_name, ()) if k not in args or args[k] is None]
+        if missing:
+            raise ValueError(
+                f"{tool_name} was called without: {', '.join(missing)}. Required arguments: {', '.join(cls.REQUIRED_ARGS[tool_name])}. "
+                "If your reply was cut off because it was too long, send a smaller change (edit_file with a short block) "
+                "instead of one huge call."
+            )
+
     async def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """File/search/git work is blocking (subprocess, disk walks): run it in a worker thread so a slow search on a
         big repo can never freeze the server, the event stream or the UI."""
+        self.validate_args(tool_name, args)
         if tool_name == "run_terminal":
             return await self.terminal.run_command(command=args["command"], timeout=args.get("timeout", 60))
         if tool_name in GHIDRA_TOOL_NAMES:
@@ -389,10 +408,15 @@ class ToolExecutor:
         if tool_name == "list_dir":
             return self.fs.list_dir(subpath=args.get("subpath", "."), max_depth=args.get("max_depth", 3))
         elif tool_name == "read_file":
+            def _int(value, default):
+                try:
+                    return int(value) if value not in (None, "") else default
+                except (TypeError, ValueError):
+                    return default
             return self.fs.read_file(
                 filepath=args["filepath"],
-                max_lines=args.get("max_lines") or 400,
-                start_line=args.get("start_line") or 1,
+                max_lines=_int(args.get("max_lines"), 400),
+                start_line=_int(args.get("start_line"), 1),
             )
         elif tool_name == "find_files":
             return self.fs.find_files(pattern=args["pattern"], subpath=args.get("subpath", "."))

@@ -20,6 +20,9 @@ from backend.providers.gemini_provider import (
 from backend.providers.gemini_models import discover_text_models, order_candidates
 from backend.providers import groq_models
 from backend.providers.errors import classify_error
+from backend.providers.rate_pacer import (
+    DEFAULT_DELAY, MAX_DELAY, PacerState, record_rate_limit, record_success,
+)
 
 VERIFY_PROMPT = "what is 2+2"
 VERIFY_TIMEOUT_SECONDS = 25  # per model attempt
@@ -118,45 +121,103 @@ class FallbackQueueManager:
             waits.append(max(0.0, (t - now).total_seconds()))
         return min(waits) if waits else None
 
-    def mark_rate_limited(self, db: Session, account_id: str, reason: str, reset_at: Optional[datetime] = None):
+    @staticmethod
+    def _pacer_state(acc: ProviderAccount) -> PacerState:
+        return PacerState.from_columns(
+            acc.rate_limit_samples, acc.rate_limit_probe_seconds, acc.rate_limit_ok_streak,
+            acc.rate_limit_delay_seconds if acc.rate_limit_samples else None,
+        )
+
+    @staticmethod
+    def _store_pacer_state(acc: ProviderAccount, state: PacerState) -> None:
+        acc.rate_limit_samples = list(state.samples)
+        acc.rate_limit_probe_seconds = state.probe
+        acc.rate_limit_ok_streak = state.streak
+        # The key's limit is the median of the last 200 delays that did not trigger a rate limit.
+        # Until there is a sample, the limit shown is simply the delay in use.
+        acc.rate_limit_delay_seconds = state.limit if state.limit is not None else state.delay
+        acc.rate_limit_delay_updated_at = get_utc_now()
+
+    def current_delay(self, acc: ProviderAccount) -> float:
+        """Seconds to wait between two calls on this key: the manual value, or the learned probe."""
+        if acc.rate_limit_delay_manual:
+            return max(0.0, float(acc.rate_limit_delay_seconds or 0.0))
+        state = self._pacer_state(acc)
+        if state.probe is None and not state.samples:
+            # nothing learned yet: use whatever the column holds (2.0 for a new key)
+            return max(0.0, float(acc.rate_limit_delay_seconds if acc.rate_limit_delay_seconds is not None else DEFAULT_DELAY))
+        return state.delay
+
+    def mark_rate_limited(self, db: Session, account_id: str, reason: str, reset_at: Optional[datetime] = None,
+                          kind: str = "rate_limit"):
+        """Park the key until `reset_at`. A genuine rate limit (kind="rate_limit") also teaches the pacer: +0.2 s.
+        Quota exhaustion and outages say nothing about call spacing, so they leave the learned delay alone."""
         acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
         if acc:
             acc.status = "rate_limited"
             acc.rate_limit_reason = reason[:1000]
             acc.reset_at = reset_at
-            if not acc.rate_limit_delay_manual:
-                current_delay = float(acc.rate_limit_delay_seconds or 2.0)
-                acc.rate_limit_delay_seconds = min(60.0, current_delay * 1.5 + 1.0)
-                acc.rate_limit_delay_updated_at = get_utc_now()
+            if kind == "rate_limit" and not acc.rate_limit_delay_manual:
+                state = self._pacer_state(acc)
+                if state.probe is None and not state.samples and acc.rate_limit_delay_seconds:
+                    state.probe = float(acc.rate_limit_delay_seconds)
+                self._store_pacer_state(acc, record_rate_limit(state))
             db.commit()
 
-    async def enforce_delay(self, db: Session, account_id: str):
+    def record_call_success(self, db: Session, account_id: str, delay_used: Optional[float] = None):
+        """A call went through without a rate limit: remember the delay it used (median window) and maybe probe lower."""
+        acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
+        if not acc or acc.rate_limit_delay_manual:
+            return
+        state = self._pacer_state(acc)
+        if state.probe is None and not state.samples and acc.rate_limit_delay_seconds is not None:
+            state.probe = float(acc.rate_limit_delay_seconds)
+        self._store_pacer_state(acc, record_success(state, delay_used))
+        db.commit()
+
+    def set_manual_delay(self, db: Session, account_id: str, seconds: float):
+        acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
+        if acc:
+            acc.rate_limit_delay_seconds = max(0.0, min(MAX_DELAY, float(seconds)))
+            acc.rate_limit_delay_manual = True
+            acc.rate_limit_delay_updated_at = get_utc_now()
+            db.commit()
+
+    def set_auto_delay(self, db: Session, account_id: str, start_seconds: Optional[float] = None):
+        """Back to learning. With `start_seconds` the learned history is restarted from that value; otherwise it is kept."""
         acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
         if not acc:
             return
-        now = get_utc_now()
+        acc.rate_limit_delay_manual = False
+        if start_seconds is not None:
+            start = max(0.0, min(MAX_DELAY, float(start_seconds)))
+            acc.rate_limit_samples = []
+            acc.rate_limit_probe_seconds = start
+            acc.rate_limit_ok_streak = 0
+            acc.rate_limit_delay_seconds = start
+        elif acc.rate_limit_probe_seconds is None:
+            acc.rate_limit_probe_seconds = float(acc.rate_limit_delay_seconds or DEFAULT_DELAY)
+        acc.rate_limit_delay_updated_at = get_utc_now()
+        db.commit()
 
-        updated_at = acc.rate_limit_delay_updated_at
-        if updated_at:
-            if updated_at.tzinfo is None:
-                updated_at = updated_at.replace(tzinfo=timezone.utc)
-            if (now - updated_at).total_seconds() > 86400:
-                if not acc.rate_limit_delay_manual and acc.status == "available":
-                    acc.rate_limit_delay_seconds = max(2.0, float(acc.rate_limit_delay_seconds or 2.0) * 0.9)
-                acc.rate_limit_delay_updated_at = now
-                db.commit()
-
+    async def enforce_delay(self, db: Session, account_id: str) -> float:
+        """Wait until the key's delay since its previous call has passed. Returns the delay that was applied
+        (so the caller can report it back with `record_call_success`)."""
+        acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
+        if not acc:
+            return 0.0
+        delay = self.current_delay(acc)
         if acc.last_call_at:
             last_call = acc.last_call_at
             if last_call.tzinfo is None:
                 last_call = last_call.replace(tzinfo=timezone.utc)
-            delay = float(acc.rate_limit_delay_seconds or 2.0)
-            elapsed = (now - last_call).total_seconds()
+            elapsed = (get_utc_now() - last_call).total_seconds()
             if elapsed < delay:
                 await asyncio.sleep(delay - elapsed)
-
         acc.last_call_at = get_utc_now()
-        db.commit()
+        db.commit()
+        return delay
+
     def get_active_queue(self, db: Session) -> List[ProviderAccount]:
         self.refresh_availabilities(db)
         accounts = db.query(ProviderAccount).filter(

@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session as DBSession
@@ -36,6 +37,8 @@ from backend.rea_bridge.tools import ReaToolRunner, REA_SYSTEM_NOTE
 from backend.context.manager import ContextManager, AgentPromptSettings
 from backend.context.repo_index import RepoIndexStore
 from backend.api.sse import sse_manager
+from backend.providers.partial_json import string_fields
+from backend.agent.step_limit import effective_step_limit
 
 logger = logging.getLogger(__name__)
 
@@ -279,10 +282,14 @@ class AgentLoop:
             async def emit(event_type: str, payload: Dict[str, Any]):
                 await sse_manager.broadcast_event(session.id, event_type, {"task_id": task.id, **payload})
 
-            notes: Dict[str, Optional[str]] = {"handoff": None, "wrapup": None, "stuck": None, "loop": None, "env": venv_note(workspace_path), "steps": None, "ghidra": None, "rea": None, "re": None}
+            notes: Dict[str, Optional[str]] = {"handoff": None, "wrapup": None, "stuck": None, "loop": None, "env": venv_note(workspace_path), "steps": None, "ghidra": None, "rea": None, "re": None, "explored": None}
             counters = {"dupes": 0, "empty": 0, "lockout": 0, "extensions": 0, "last_progress": 0, "mutated": 0, "nudges": 0, "terminal_runs": 0, "verify": 0}
             edit_streaks: Dict[str, Any] = {}     # filepath -> [consecutive failed/no-op edits, kind]
-            MAX_EDIT_STREAK = 6
+            # Failing edits escalate instead of ending the task: a clear error with the real file text, then edit_file is
+            # locked for that file and the agent must rewrite it with write_file. Only a model that ignores all of that is stopped.
+            EDIT_LOCK_AT = 3
+            MAX_EDIT_STREAK = 10
+            edit_locked: Dict[str, str] = {}
             if ghidra_cfg.enabled and not re_mode:
                 notes["ghidra"] = ("Ghidra is available through the ghidra_* tools (import and analyze exe/dll/so files, decompile, xrefs, strings, "
                                    "rename, run scripts). Use them whenever the task involves a compiled binary; list_dir/find_files hide "
@@ -316,6 +323,43 @@ class AgentLoop:
             # General no-progress detector (Standard mode; reverse-engineering mode legitimately re-queries the same analysis state).
             guard: Optional[LoopGuard] = None if re_mode else LoopGuard()
 
+            # Working memory of what this task has already looked at. Old tool output is shortened by context compaction and weaker
+            # models then rediscover the same things again and again; this short note survives compaction, so they do not have to.
+            explored_reads: Dict[str, List[str]] = {}
+            explored_searches: Dict[str, str] = {}
+
+            def render_explored() -> Optional[str]:
+                if not explored_reads and not explored_searches:
+                    return None
+                lines = ["ALREADY EXPLORED in this task - use these locations directly and do NOT search or read them again "
+                         "(line numbers can shift after edits to a file):"]
+                for q, hits in list(explored_searches.items())[-25:]:
+                    lines.append(f'- searched "{q[:80]}": {hits}')
+                for path, ranges in list(explored_reads.items())[-25:]:
+                    lines.append(f"- read {path} (lines {', '.join(ranges[-4:])})")
+                return "\n".join(lines)[:3500]
+
+            def note_explored(name: str, args: Dict[str, Any], result: Any) -> None:
+                if not isinstance(result, dict):
+                    return
+                if name == "read_file":
+                    rng = f"{result.get('start_line')}-{result.get('end_line')} of {result.get('total_lines')}"
+                    ranges = explored_reads.setdefault(str(args.get("filepath", "")), [])
+                    if rng not in ranges:
+                        ranges.append(rng)
+                elif name == "search_files":
+                    locs: List[str] = []
+                    for h in result.get("results") or []:
+                        loc = f"{h.get('file')}:{h.get('line')}"
+                        if loc not in locs:
+                            locs.append(loc)
+                    explored_searches[str(args.get("pattern", ""))] = (
+                        ", ".join(locs[:6]) + (f" (+{len(locs) - 6} more)" if len(locs) > 6 else "") if locs else "no matches")
+                else:
+                    return
+                notes["explored"] = render_explored()
+                refresh_system()
+
             def remember_result(key, result) -> None:
                 text = json.dumps(result, default=str) if isinstance(result, dict) else str(result)
                 lookup_cache[key] = ContextManager.truncate_tool_output(text, 6000)
@@ -345,6 +389,38 @@ class AgentLoop:
                 should_cancel=lambda: self._cancel_requested,
                 handoff_hook=handoff_hook,
             )
+
+            # ---- live view of edits: what the model is typing is shown in the chat while it is generated -----------------------
+            LIVE_EDIT_TOOLS = {"edit_file", "write_file"}
+            live = {"stream_id": uuid.uuid4().hex[:8], "pending": {}, "last": {}}
+
+            async def emit_tool_stream(index: int, call_id: str, name: str, fields: Dict[str, str], fields_done, final: bool):
+                await emit("tool_stream", {
+                    "stream_id": live["stream_id"], "index": index, "call_id": call_id, "name": name,
+                    "filepath": fields.get("filepath", fields.get("path", "")),
+                    "search_block": fields.get("search_block"), "replace_block": fields.get("replace_block"),
+                    "content": fields.get("content"), "fields_done": sorted(fields_done), "final": final,
+                })
+
+            async def on_delta(ev: Dict[str, Any]):
+                """Called for every streamed token by providers that really stream; throttled to ~8 updates/s per tool call."""
+                if ev.get("kind") != "tool":
+                    return
+                name = resolve_tool_name(ev.get("name") or "")
+                if name not in LIVE_EDIT_TOOLS:
+                    return
+                idx = int(ev.get("index", 0))
+                live["pending"][idx] = ev
+                now = time.monotonic()
+                if now - live["last"].get(idx, 0.0) < 0.12:
+                    return
+                live["last"][idx] = now
+                pending = live["pending"].pop(idx, ev)
+                fields, done = string_fields(pending.get("arguments_text") or "")
+                if fields.get("filepath") or fields.get("path") or name == "write_file":
+                    await emit_tool_stream(idx, pending.get("id") or "", name, fields, done, False)
+
+            router.on_delta = on_delta     # must come after on_delta is defined
 
             async def record_route(route):
                 """Account for one model call: handoff bookkeeping, usage record, usage event."""
@@ -460,6 +536,15 @@ class AgentLoop:
                 db.refresh(session)
                 unlimited = bool(session.unlimited_steps)
                 limited = not unlimited
+                # A custom step limit (session value, else the default from Settings) is exact and applies to this running task too;
+                # without one the built-in 60 steps apply and are auto-extended while the agent makes progress.
+                custom_limit = effective_step_limit(db, session) if limited else None
+                if custom_limit and task.max_iterations != custom_limit:
+                    task.max_iterations = custom_limit
+                    db.commit()
+                if notes.get("wrapup") and limited and task.iteration < task.max_iterations - 3:
+                    notes["wrapup"] = None          # the limit was raised after the "few steps left" warning
+                    refresh_system()
                 if steps_state["unlimited"] is not unlimited:
                     steps_state["unlimited"] = unlimited
                     base_system_prompt = build_base()
@@ -475,7 +560,7 @@ class AgentLoop:
 
                 if limited and task.iteration >= task.max_iterations:
                     made_progress = counters["last_progress"] and task.iteration - counters["last_progress"] <= PROGRESS_WINDOW
-                    if made_progress and counters["extensions"] < MAX_AUTO_EXTENSIONS:
+                    if made_progress and not custom_limit and counters["extensions"] < MAX_AUTO_EXTENSIONS:
                         counters["extensions"] += 1
                         task.max_iterations += AUTO_EXTEND_STEPS
                         notes["wrapup"] = None
@@ -494,7 +579,7 @@ class AgentLoop:
                 db.commit()
 
                 # Running low on steps: tell the model to stop exploring and deliver
-                if limited and task.iteration == task.max_iterations - 3:
+                if limited and task.iteration >= task.max_iterations - 3 and not notes.get("wrapup"):
                     notes["wrapup"] = (
                         f"[Step budget] Only {task.max_iterations - task.iteration + 1} steps remain. Stop exploring now: "
                         "apply the change you have identified, or if you cannot, reply with a clear summary of what you found "
@@ -517,6 +602,9 @@ class AgentLoop:
                 if guard is not None and guard.tools_disabled:
                     tools_now = []      # force a plain-text answer: say what is done and what blocks you
                 await self._progress(session.id, "thinking", "Thinking...")
+                live["stream_id"] = uuid.uuid4().hex[:8]       # a new model reply: its live edit cards replace the previous ones
+                live["pending"].clear()
+                live["last"].clear()
                 try:
                     route = await self._interruptible(router.complete(db, compacted_messages, tools_now))
                 except AllProvidersExhausted as exhausted:
@@ -534,6 +622,7 @@ class AgentLoop:
                     await self._finish_cancelled(db, task, session.id)
                     return
                 response = route.response
+                truncated_reply = (response.finish_reason or "") in ("length", "max_tokens") and bool(response.tool_calls)
                 await record_route(route)
 
                 # Weaker models call "edit" for "edit_file" or pass "path" for "filepath": map the obvious variants
@@ -541,10 +630,36 @@ class AgentLoop:
                     tc.name = resolve_tool_name(tc.name)
                     tc.arguments = normalize_tool_arguments(tc.name, tc.arguments)
 
+                # Final, complete picture of every edit the model asked for, sent BEFORE any tool runs. Streaming providers have
+                # already shown it growing; the others (Gemini, Ollama, ...) deliver the whole reply at once, so this is
+                # the first moment they can show it - still ahead of the file being written.
+                for t_idx, tc in enumerate(response.tool_calls):
+                    if tc.name in LIVE_EDIT_TOOLS:
+                        str_args = {k: v for k, v in (tc.arguments or {}).items() if isinstance(v, str)}
+                        await emit_tool_stream(t_idx, tc.id, tc.name, str_args, set(str_args), True)
+
                 forced_exit = guard is not None and guard.tools_disabled
                 if forced_exit and response.tool_calls:
                     # Told to stop calling tools and it did anyway: more steps would only repeat the same thing.
-                    await self._fail(db, task, session.id, guard.stop_message())
+                    if not counters["mutated"]:
+                        await self._fail(db, task, session.id, guard.stop_message())
+                        return
+                    # ... but real work was already done, so do not report a failure that throws that away: finish with an honest summary.
+                    changed = [
+                        te.parameters.get("filepath") for te in db.query(ToolExecutionModel).filter(
+                            ToolExecutionModel.task_id == task.id, ToolExecutionModel.status == "completed",
+                            ToolExecutionModel.tool_name.in_(["write_file", "edit_file", "delete_file"])).all()
+                        if isinstance(te.parameters, dict) and te.parameters.get("filepath")
+                    ]
+                    summary = (
+                        "Stopped early: the agent kept repeating the same steps without finding anything new, so it was ended here.\n"
+                        f"Changes already applied: {', '.join(dict.fromkeys(changed)) or 'see the edit cards above'}.\n"
+                        "The rest of the request is NOT done. Send a narrower follow-up (name the file or function to change) "
+                        "or switch to a stronger model and say \"continue\".")
+                    task.status = "Completed"
+                    task.result_summary = summary
+                    db.commit()
+                    await sse_manager.broadcast_event(session.id, "task_status", {"task_id": task.id, "status": "Completed", "summary": summary})
                     return
 
                 # A text-only reply normally ends the task. If the model is refusing ("as an AI I cannot edit files"), pasting code
@@ -708,6 +823,8 @@ class AgentLoop:
                         lookup_key = (tc.name, json.dumps(tc.arguments, sort_keys=True, default=str))
                         is_dupe = False
                         file_change = None
+                        if tc.name == "edit_file" and str(tc.arguments.get("filepath", "")) in edit_locked:
+                            raise ValueError(edit_locked[str(tc.arguments.get("filepath", ""))])
                         if tc.name == "edit_file" and lookup_key in seen_failed_edits:
                             raise ValueError(
                                 "This exact edit_file request already failed. Re-read the current file section and "
@@ -735,6 +852,7 @@ class AgentLoop:
                                 counters["last_progress"] = task.iteration
                         elif tc.name in WRITE_TOOLS and tc.name != "run_terminal":
                             seen_lookups.clear()  # the workspace changed, earlier lookups may now differ
+                            explored_reads.pop(str(tc.arguments.get("filepath", "")), None)   # that file is different now
                             if guard is not None:
                                 guard.forget_reads()
                             if tc.name in {"write_file", "edit_file", "delete_file"}:
@@ -753,6 +871,7 @@ class AgentLoop:
                             seen_lookups.add(lookup_key)
                             if tc.name in ("search_files", "find_files", "list_dir", "read_file"):
                                 remember_result(lookup_key, tool_result)
+                                note_explored(tc.name, tc.arguments, tool_result)
 
                         # Stuck detection: repeated identical lookups / many empty searches -> withhold search tools
                         counters["dupes"] = counters["dupes"] + 1 if is_dupe else 0
@@ -778,6 +897,7 @@ class AgentLoop:
                                 "or if the file is already correct, say so and move on.")}
                         elif tc.name in ("edit_file", "write_file", "delete_file") and not is_dupe:
                             edit_streaks.pop(edit_path, None)
+                            edit_locked.pop(edit_path, None)
                         if tc.name in MUTATING_TOOLS and not is_dupe and not noop_edit:
                             counters["mutated"] += 1
                         if tc.name == "run_terminal" and not is_dupe:
@@ -831,9 +951,19 @@ class AgentLoop:
                             edit_path = str(tc.arguments.get("filepath", ""))
                             streak = edit_streaks.setdefault(edit_path, [0, "failed"])
                             streak[0], streak[1] = streak[0] + 1, "failed"
-                            if streak[0] >= 2:
+                            if streak[0] >= 2 and edit_path not in edit_locked:
                                 err_text += (f" [{streak[0]} edits to {edit_path} failed in a row - stop patching blindly: re-read the file with "
                                              "read_file and copy the exact lines, or rewrite the file with write_file.]")
+                            if streak[0] >= EDIT_LOCK_AT and edit_path not in edit_locked:
+                                edit_locked[edit_path] = (
+                                    f"edit_file is switched off for {edit_path} after {streak[0]} failed edits. Do this now: read_file {edit_path}, "
+                                    "then call write_file with the COMPLETE new content of the file (all unchanged parts included). "
+                                    "Do not call edit_file on this file again.")
+                                err_text += " [" + edit_locked[edit_path] + "]"
+                                await self._progress(session.id, "thinking", f"Edits to {edit_path} keep failing - asking the agent to rewrite the file instead")
+                        if truncated_reply:
+                            err_text += (" [Your reply hit the output length limit and was cut off. Make smaller changes: one short edit_file "
+                                         "block at a time, or split a big new file into several steps.]")
                         dur = time.time() - start_t
                         tool_exec.status = "failed"
                         tool_exec.error = err_text
@@ -861,8 +991,8 @@ class AgentLoop:
                 if stuck_edit:
                     reason = "changed nothing" if stuck_edit[1][1] == "noop" else "failed"
                     await self._fail(db, task, session.id, (
-                        f"Agent stopped after {stuck_edit[1][0]} edits to {stuck_edit[0]} that {reason} in a row. Re-read the file and "
-                        "retry with a smaller, exact change, or ask the agent to rewrite the file with write_file."))
+                        f"Agent stopped after {stuck_edit[1][0]} edits to {stuck_edit[0]} that {reason} in a row, even after being told to "
+                        "rewrite the file with write_file. Send a narrower instruction, or switch to a stronger model."))
                     return
 
                 # Did this round get anywhere? Repeated rounds with nothing new first get a warning, then lose their tools.

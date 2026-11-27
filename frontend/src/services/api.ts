@@ -17,6 +17,30 @@ async function parseOrThrow(res: Response) {
   return res.json();
 }
 
+/** fetch that gives up after `ms` (so a stuck request can never leave a spinner running forever). */
+async function fetchWithTimeout(url: string, ms: number, init: RequestInit = {}): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw new Error(`The server did not answer within ${Math.round(ms / 1000)}s.`);
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export interface BundleExportOptions {
+  passphrase?: string;
+  include_keys: boolean;
+  include_settings: boolean;
+  include_projects: boolean;
+  project_ids?: string[] | null;
+  include_files: boolean;
+  include_git: boolean;
+}
+
 export const api = {
   // Projects
   async getProjects() {
@@ -38,6 +62,25 @@ export const api = {
   async deleteProject(id: string, deleteFiles: boolean = false) {
     const res = await fetch(`${API_BASE}/projects/${id}?delete_files=${deleteFiles}`, {
       method: 'DELETE',
+    });
+    return parseOrThrow(res);
+  },
+  async getStepLimitSetting(): Promise<{ default_step_limit: number | null; built_in: number; max: number }> {
+    return parseOrThrow(await fetch(`${API_BASE}/settings/step-limit`));
+  },
+  async putStepLimitSetting(default_step_limit: number | null) {
+    const res = await fetch(`${API_BASE}/settings/step-limit`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ default_step_limit }),
+    });
+    return parseOrThrow(res);
+  },
+  async updateProject(id: string, data: { name?: string; description?: string; path?: string; create_if_missing?: boolean }) {
+    const res = await fetch(`${API_BASE}/projects/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
     });
     return parseOrThrow(res);
   },
@@ -159,8 +202,12 @@ export const api = {
   },
 
   // Files
-  async getFiles(projectId: string, subpath: string = '.') {
-    const res = await fetch(`${API_BASE}/projects/${projectId}/files?subpath=${encodeURIComponent(subpath)}`, { cache: 'no-store' });
+  async getFiles(projectId: string, subpath: string = '.', force: boolean = false) {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/projects/${projectId}/files?subpath=${encodeURIComponent(subpath)}${force ? '&force=true' : ''}`,
+      30000,
+      { cache: 'no-store' },
+    );
     return parseOrThrow(res);
   },
   async getFile(projectId: string, filepath: string) {
@@ -177,8 +224,8 @@ export const api = {
   },
 
   // Git
-  async getGitStatus(projectId: string) {
-    const res = await fetch(`${API_BASE}/projects/${projectId}/git/status`, { cache: 'no-store' });
+  async getGitStatus(projectId: string, force: boolean = false) {
+    const res = await fetchWithTimeout(`${API_BASE}/projects/${projectId}/git/status${force ? '?force=true' : ''}`, 30000, { cache: 'no-store' });
     return parseOrThrow(res);
   },
   async getGitDiff(projectId: string, cached: boolean = false) {
@@ -352,6 +399,40 @@ export const api = {
       body: JSON.stringify({ account_ids }),
     });
     return parseOrThrow(res);
+  },
+
+  // Workstation bundle: settings + API keys + projects in one zip
+  async exportBundle(opts: BundleExportOptions): Promise<{ blob: Blob; filename: string }> {
+    const res = await fetch(`${API_BASE}/settings/bundle/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    });
+    if (!res.ok) await parseOrThrow(res); // throws with the server's message
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = /filename="?([^";]+)"?/i.exec(disposition);
+    return { blob: await res.blob(), filename: match?.[1] || 'relay-bundle.zip' };
+  },
+  async inspectBundle(file: File, passphrase: string = '') {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('passphrase', passphrase);
+    return parseOrThrow(await fetch(`${API_BASE}/settings/bundle/inspect`, { method: 'POST', body: form }));
+  },
+  async importBundle(file: File, opts: {
+    passphrase: string; import_keys: boolean; import_settings: boolean; import_projects: boolean;
+    apply_machine_paths: boolean; project_indexes: number[] | null; project_paths: Record<number, string>;
+  }) {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('passphrase', opts.passphrase);
+    form.append('import_keys', String(opts.import_keys));
+    form.append('import_settings', String(opts.import_settings));
+    form.append('import_projects', String(opts.import_projects));
+    form.append('apply_machine_paths', String(opts.apply_machine_paths));
+    form.append('project_indexes', opts.project_indexes ? opts.project_indexes.join(',') : '');
+    form.append('project_paths', JSON.stringify(opts.project_paths));
+    return parseOrThrow(await fetch(`${API_BASE}/settings/bundle/import`, { method: 'POST', body: form }));
   },
 
   async getLocalAIDiagnostics(provider: 'ollama' | 'lmstudio', baseUrl?: string) {

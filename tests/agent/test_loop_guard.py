@@ -95,3 +95,30 @@ async def test_repeated_reads_end_quickly_even_with_unlimited_steps(isolated_db,
     status, iteration, error = await _run(isolated_db, tmp_path, monkeypatch, make_router({"filepath": "a.py"}))
     assert status == "Failed" and iteration <= 8            # not an endless spin
     assert "repeating" in error
+
+
+def make_stubborn_router(seen_systems):
+    """Writes a file first, then re-reads a.py forever - and keeps asking for tools even when they are switched off."""
+    class StubbornRouter:
+        def __init__(self, *a, **k):
+            self.n = 0
+
+        async def complete(self, db, messages, tools):
+            self.n += 1
+            seen_systems.append(messages[0].content)
+            if self.n == 1:
+                call = ToolCallRequest(id="c1", name="write_file", arguments={"filepath": "b.py", "content": "y = 2\n"})
+            else:
+                call = ToolCallRequest(id=f"c{self.n}", name="read_file", arguments={"filepath": "a.py"})
+            return RouteResult(
+                response=ProviderResponse(content="", tool_calls=[call], usage=UsageInfo()),
+                provider=MockProvider(), provider_name="mock", model="m", account_id=None, account_label="mock")
+    return StubbornRouter
+
+
+async def test_work_already_done_is_not_reported_as_a_failure_and_reads_are_remembered(isolated_db, tmp_path, monkeypatch):
+    systems = []
+    status, iteration, error = await _run(isolated_db, tmp_path, monkeypatch, make_stubborn_router(systems))
+    assert status == "Completed", error                       # b.py was written: that work is kept, not thrown away as "Failed"
+    assert (tmp_path / "b.py").read_text() == "y = 2\n"
+    assert any("ALREADY EXPLORED" in s and "a.py" in s for s in systems)   # what was read survives context compaction

@@ -5,6 +5,9 @@ import { AccountModels } from '../components/AccountModels';
 import { LocalAISetup } from '../components/LocalAISetup';
 import { GhidraSettings } from '../components/GhidraSettings';
 import { ReaSettings } from '../components/ReaSettings';
+import { BundleSettings } from '../components/BundleSettings';
+import { StepLimitSettings } from '../components/StepLimitSettings';
+import { RateLimitField, parseDelay, type RateLimitValue } from '../components/RateLimitField';
 import {
   Check,
   AlertCircle,
@@ -19,7 +22,7 @@ import {
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra' | 'rea'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra' | 'rea' | 'bundle'>('queue');
 
   // Workspaces Directory State
   const [currentWorkspacesDir, setCurrentWorkspacesDir] = useState<string>('');
@@ -46,6 +49,8 @@ export const SettingsView: React.FC = () => {
   const [editKey, setEditKey] = useState<string>('');
   const [editBaseUrl, setEditBaseUrl] = useState<string>('');
   const [editModel, setEditModel] = useState<string>('');
+  const [editRate, setEditRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '' });
+  const [newAccRate, setNewAccRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '' });
   // Gemini model suggestions (curated list first, replaced by live discovery results)
   const [geminiModels, setGeminiModels] = useState<{ name: string; status: string; note: string }[]>([]);
   const [groqModels, setGroqModels] = useState<{ name: string; status: string; note: string }[]>([]);
@@ -261,18 +266,30 @@ export const SettingsView: React.FC = () => {
     setEditKey('');
     setEditBaseUrl(acc.base_url || '');
     setEditModel(acc.default_model || '');
+    setEditRate(acc.rate_limit_delay_manual
+      ? { mode: 'manual', seconds: String(acc.rate_limit_delay_seconds ?? '') }
+      : { mode: 'auto', seconds: '' });
   };
 
   const handleEditAccountSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingAccount) return;
+    const delay = parseDelay(editRate.seconds);
+    if (editRate.mode === 'manual' && delay === null) {
+      alert('Rate limit: enter a number of seconds between 0 and 60, or switch to Automatic.');
+      return;
+    }
     try {
-      setStatusMsg({ type: 'success', text: 'Saving and testing connection (asking "what is 2+2")...' });
+      setStatusMsg({ type: 'success', text: 'Saving...' });
+      const rate: Record<string, any> = {};
+      if (editRate.mode === 'manual') rate.rate_limit_delay_seconds = delay;
+      else if (editingAccount.rate_limit_delay_manual) rate.rate_limit_delay_manual = false;   // back to learning
       const res = await api.updateFallbackAccount(editingAccount.id, {
         label: editLabel.trim() || undefined,
         api_key: editKey.trim() || undefined,
         base_url: editBaseUrl.trim() || undefined,
         default_model: editModel.trim() || undefined,
+        ...rate,
       });
       setEditingAccount(null);
       loadFallbackQueue();
@@ -284,6 +301,11 @@ export const SettingsView: React.FC = () => {
 
   const handleAddAccountSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const newDelay = parseDelay(newAccRate.seconds);
+    if (newAccRate.mode === 'manual' && newDelay === null) {
+      alert('Rate limit: enter a number of seconds between 0 and 60, or switch to Automatic.');
+      return;
+    }
     try {
       setStatusMsg({ type: 'success', text: 'Adding account and testing connection (asking "what is 2+2")...' });
       const res = await api.createFallbackAccount({
@@ -294,7 +316,9 @@ export const SettingsView: React.FC = () => {
         default_model: newAccModel.trim() || undefined,
         priority_order: fallbackAccounts.length,
         enabled: true,
+        ...(newAccRate.mode === 'manual' ? { rate_limit_delay_seconds: newDelay } : {}),
       });
+      setNewAccRate({ mode: 'auto', seconds: '' });
       setShowAddAccountModal(false);
       setNewAccLabel('');
       setNewAccKey('');
@@ -396,6 +420,14 @@ export const SettingsView: React.FC = () => {
             Workspaces Directory
           </button>
           <button
+            onClick={() => setActiveTab('bundle')}
+            className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
+              activeTab === 'bundle' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Export / Import
+          </button>
+          <button
             onClick={() => setActiveTab('prompt')}
             className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
               activeTab === 'prompt' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
@@ -408,6 +440,7 @@ export const SettingsView: React.FC = () => {
         {/* Tab 1: Global Fallback Queue */}
         {activeTab === 'queue' && (
           <div className="space-y-6">
+            <StepLimitSettings />
             <div className="bg-slate-950 border border-slate-800 rounded-2xl p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
                 <div>
@@ -587,6 +620,7 @@ export const SettingsView: React.FC = () => {
 
         {activeTab === 'ghidra' && <GhidraSettings />}
         {activeTab === 'rea' && <ReaSettings />}
+        {activeTab === 'bundle' && <BundleSettings />}
 
         {/* Tab 2: Workspaces Directory */}
         {activeTab === 'workspaces' && (
@@ -845,6 +879,8 @@ export const SettingsView: React.FC = () => {
                 )}
               </div>
 
+              <RateLimitField value={newAccRate} onChange={setNewAccRate} />
+
               <div className="flex justify-end gap-3 pt-3">
                 <button
                   type="button"
@@ -968,6 +1004,17 @@ export const SettingsView: React.FC = () => {
                   </button>
                 )}
               </div>
+
+              <RateLimitField
+                value={editRate}
+                onChange={setEditRate}
+                info={{
+                  limit: editingAccount.rate_limit_delay_seconds,
+                  current: editingAccount.rate_limit_delay_current,
+                  samples: editingAccount.rate_limit_samples,
+                  wasManual: editingAccount.rate_limit_delay_manual,
+                }}
+              />
 
               <div className="flex justify-end gap-3 pt-3">
                 <button

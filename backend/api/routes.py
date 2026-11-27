@@ -20,7 +20,9 @@ from backend.database.models import (
 from backend.api.schemas import (
     ProjectCreateRequest,
     ProjectImportRequest,
+    ProjectUpdateRequest,
     SessionCreateRequest,
+    StepLimitSettingRequest,
     SessionUpdateRequest,
     MessageSendRequest,
     TaskApprovalRequest,
@@ -41,6 +43,7 @@ from backend.api.schemas import (
     GroqDiscoverRequest,
 )
 from backend.context.project_detector import ProjectDetector
+from backend.api.project_io import export_project_payload, import_project_payload
 from backend.context.manager import AgentPromptSettings, PROMPT_SECTION_DEFAULTS
 from backend.vcs.manager import GitManager
 from backend.security.manager import security_manager
@@ -52,6 +55,10 @@ from backend.api.sse import sse_manager
 from backend.config.settings import settings
 from backend.config.workspace_manager import workspace_manager
 from backend.providers.fallback_queue import fallback_queue_manager
+from backend.providers.rate_pacer import MAX_DELAY
+from backend.agent.step_limit import (
+    DEFAULT_STEPS, MAX_STEP_LIMIT, clean_step_limit, effective_step_limit, get_default_step_limit, set_default_step_limit,
+)
 from backend.providers.gemini_models import (
     KNOWN_GEMINI_MODELS,
     VERIFIED_ON as GEMINI_MODELS_VERIFIED_ON,
@@ -68,6 +75,7 @@ import uuid
 import asyncio
 
 router = APIRouter(prefix="/api")
+MAX_TREE_ENTRIES = 3000   # the explorer needs far more than the agent's 300-entry listing
 
 # --- Projects ---
 @router.get("/projects")
@@ -214,134 +222,13 @@ def export_project(project_id: str, db: DBSession = Depends(get_db)):
     proj = db.query(Project).filter(Project.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project not found")
-
-    project_data = {
-        "name": proj.name,
-        "description": proj.description,
-        "project_type": proj.project_type,
-        "remote_url": proj.remote_url,
-        "default_branch": proj.default_branch,
-        "detected_frameworks": proj.detected_frameworks,
-        "detected_languages": proj.detected_languages,
-    }
-
-    sessions_db = db.query(Session).filter(Session.project_id == project_id).all()
-    sessions_data = []
-    for s in sessions_db:
-        messages_db = db.query(Message).filter(Message.session_id == s.id).order_by(Message.created_at.asc()).all()
-        messages_data = [
-            {
-                "role": m.role,
-                "content": m.content,
-                "tool_call_id": m.tool_call_id,
-                "tool_calls": m.tool_calls,
-                "created_at": m.created_at.isoformat() if m.created_at else None,
-            }
-            for m in messages_db
-        ]
-
-        tasks_db = db.query(Task).filter(Task.session_id == s.id).order_by(Task.created_at.asc()).all()
-        tasks_data = []
-        for t in tasks_db:
-            steps_data = [
-                {
-                    "step_number": st.step_number,
-                    "description": st.description,
-                    "status": st.status,
-                    "result": st.result,
-                }
-                for st in (t.steps or [])
-            ]
-            tools_data = [
-                {
-                    "tool_call_id": te.tool_call_id,
-                    "tool_name": te.tool_name,
-                    "parameters": te.parameters,
-                    "status": te.status,
-                    "requires_approval": te.requires_approval,
-                    "approval_prompt": te.approval_prompt,
-                    "output": te.output,
-                    "error": te.error,
-                    "execution_time_seconds": te.execution_time_seconds,
-                }
-                for te in (t.tool_executions or [])
-            ]
-            checkpoints_data = [
-                {
-                    "step_number": cp.step_number,
-                    "state_snapshot": cp.state_snapshot,
-                    "description": cp.description,
-                }
-                for cp in (t.checkpoints or [])
-            ]
-
-            tasks_data.append({
-                "prompt": t.prompt,
-                "status": t.status,
-                "provider": t.provider,
-                "model": t.model,
-                "iteration": t.iteration,
-                "max_iterations": t.max_iterations,
-                "plan_summary": t.plan_summary,
-                "result_summary": t.result_summary,
-                "error_message": t.error_message,
-                "created_at": t.created_at.isoformat() if t.created_at else None,
-                "steps": steps_data,
-                "tool_executions": tools_data,
-                "checkpoints": checkpoints_data,
-            })
-
-        usage_db = db.query(UsageRecord).filter(UsageRecord.session_id == s.id).all()
-        usage_data = [
-            {
-                "provider": u.provider,
-                "model": u.model,
-                "prompt_tokens": u.prompt_tokens,
-                "completion_tokens": u.completion_tokens,
-                "cost_usd": u.cost_usd,
-            }
-            for u in usage_db
-        ]
-
-        sessions_data.append({
-            "title": s.title,
-            "provider": s.provider,
-            "model": s.model,
-            "approval_mode": s.approval_mode,
-            "mode": s.mode,
-            "unlimited_steps": s.unlimited_steps,
-            "re_state": s.re_state,
-            "custom_approval_rules": s.custom_approval_rules,
-            "created_at": s.created_at.isoformat() if s.created_at else None,
-            "messages": messages_data,
-            "tasks": tasks_data,
-            "usage_records": usage_data,
-        })
-
-    memories_db = db.query(ProjectMemory).filter(ProjectMemory.project_id == project_id).all()
-    memories_data = [
-        {
-            "key": mem.key,
-            "value": mem.value,
-            "category": mem.category,
-        }
-        for mem in memories_db
-    ]
-
-    return {
-        "version": "1.0",
-        "exported_at": get_utc_now().isoformat(),
-        "project": project_data,
-        "sessions": sessions_data,
-        "memories": memories_data,
-    }
+    return export_project_payload(db, proj)
 
 
 @router.post("/projects/import")
 def import_project(req: ProjectImportRequest, background: BackgroundTasks, db: DBSession = Depends(get_db)):
     data = req.export_data or {}
-    pdata = data.get("project")
-    if not pdata:
+    if not data.get("project"):
         raise HTTPException(status_code=400, detail="Invalid export data: missing project metadata")
 
     local_path = Path(req.path).resolve()
@@ -349,116 +236,7 @@ def import_project(req: ProjectImportRequest, background: BackgroundTasks, db: D
         raise HTTPException(status_code=400, detail=f"Working directory path not found or not a directory: {req.path}")
 
     inspection = ProjectDetector.inspect_directory(local_path)
-    proj_name = req.name or pdata.get("name") or local_path.name
-
-    new_proj = Project(
-        name=proj_name,
-        description=pdata.get("description"),
-        project_type=pdata.get("project_type", "local"),
-        path=str(local_path),
-        remote_url=pdata.get("remote_url"),
-        default_branch=inspection.get("branch") or pdata.get("default_branch") or "main",
-        detected_frameworks=inspection.get("frameworks", []) or pdata.get("detected_frameworks", []),
-        detected_languages=inspection.get("languages", []) or pdata.get("detected_languages", []),
-    )
-    db.add(new_proj)
-    db.flush()
-
-    for sdata in data.get("sessions", []):
-        new_session = Session(
-            project_id=new_proj.id,
-            title=sdata.get("title", "Imported Session"),
-            provider=sdata.get("provider", "mock"),
-            model=sdata.get("model", "mock-model"),
-            approval_mode=sdata.get("approval_mode", "Supervised"),
-            mode=sdata.get("mode", "standard"),
-            unlimited_steps=bool(sdata.get("unlimited_steps", False)),
-            re_state=sdata.get("re_state"),
-            custom_approval_rules=sdata.get("custom_approval_rules", {}),
-        )
-        db.add(new_session)
-        db.flush()
-
-        for mdata in sdata.get("messages", []):
-            msg = Message(
-                session_id=new_session.id,
-                role=mdata.get("role", "user"),
-                content=mdata.get("content", ""),
-                tool_call_id=mdata.get("tool_call_id"),
-                tool_calls=mdata.get("tool_calls"),
-            )
-            db.add(msg)
-
-        for tdata in sdata.get("tasks", []):
-            task = Task(
-                session_id=new_session.id,
-                prompt=tdata.get("prompt", ""),
-                status=tdata.get("status", "Pending"),
-                provider=tdata.get("provider", "mock"),
-                model=tdata.get("model", "mock-model"),
-                iteration=tdata.get("iteration", 0),
-                max_iterations=tdata.get("max_iterations", 60),
-                plan_summary=tdata.get("plan_summary"),
-                result_summary=tdata.get("result_summary"),
-                error_message=tdata.get("error_message"),
-            )
-            db.add(task)
-            db.flush()
-
-            for stdata in tdata.get("steps", []):
-                step = TaskStep(
-                    task_id=task.id,
-                    step_number=stdata.get("step_number", 1),
-                    description=stdata.get("description", ""),
-                    status=stdata.get("status", "pending"),
-                    result=stdata.get("result"),
-                )
-                db.add(step)
-
-            for tedata in tdata.get("tool_executions", []):
-                texec = ToolExecution(
-                    task_id=task.id,
-                    tool_call_id=tedata.get("tool_call_id", ""),
-                    tool_name=tedata.get("tool_name", ""),
-                    parameters=tedata.get("parameters", {}),
-                    status=tedata.get("status", "pending"),
-                    requires_approval=tedata.get("requires_approval", False),
-                    approval_prompt=tedata.get("approval_prompt"),
-                    output=tedata.get("output"),
-                    error=tedata.get("error"),
-                    execution_time_seconds=tedata.get("execution_time_seconds"),
-                )
-                db.add(texec)
-
-            for cpdata in tdata.get("checkpoints", []):
-                cp = Checkpoint(
-                    task_id=task.id,
-                    step_number=cpdata.get("step_number", 1),
-                    state_snapshot=cpdata.get("state_snapshot", {}),
-                    description=cpdata.get("description", ""),
-                )
-                db.add(cp)
-
-        for udata in sdata.get("usage_records", []):
-            urec = UsageRecord(
-                session_id=new_session.id,
-                provider=udata.get("provider", "mock"),
-                model=udata.get("model", "mock-model"),
-                prompt_tokens=udata.get("prompt_tokens", 0),
-                completion_tokens=udata.get("completion_tokens", 0),
-                cost_usd=udata.get("cost_usd", 0.0),
-            )
-            db.add(urec)
-
-    for memdata in data.get("memories", []):
-        mem = ProjectMemory(
-            project_id=new_proj.id,
-            key=memdata.get("key", ""),
-            value=memdata.get("value", ""),
-            category=memdata.get("category", "general"),
-        )
-        db.add(mem)
-
+    new_proj = import_project_payload(db, data, local_path, name=req.name, inspection=inspection)
     db.commit()
     db.refresh(new_proj)
 
@@ -468,6 +246,66 @@ def import_project(req: ProjectImportRequest, background: BackgroundTasks, db: D
         "project": new_proj,
         "inspection": inspection,
     }
+
+
+@router.patch("/projects/{project_id}")
+async def update_project(project_id: str, req: ProjectUpdateRequest, background: BackgroundTasks, db: DBSession = Depends(get_db)):
+    """Rename a project, edit its description, and/or move it to another root directory.
+
+    Changing the root only re-points the project: files are NOT moved or copied (use the folder you want the project to
+    live in). Running tasks of the project must be stopped first, because their tools are bound to the old folder."""
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    new_path: Optional[Path] = None
+    if req.path is not None and req.path.strip():
+        candidate = Path(req.path.strip()).expanduser()
+        if not candidate.is_absolute():
+            raise HTTPException(status_code=400, detail="Enter an absolute path (for example C:\\code\\my-app or /home/me/my-app).")
+        candidate = candidate.resolve()
+        if candidate.exists() and not candidate.is_dir():
+            raise HTTPException(status_code=400, detail=f"Not a directory: {candidate}")
+        if not candidate.exists():
+            if not req.create_if_missing:
+                raise HTTPException(status_code=400, detail=f"Directory not found: {candidate}. Tick 'create it' to make it, or pick an existing folder.")
+            try:
+                candidate.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise HTTPException(status_code=400, detail=f"Could not create {candidate}: {exc}")
+        if not proj.path or candidate != Path(proj.path).resolve():
+            new_path = candidate
+
+    if new_path is not None:
+        running = [
+            t for t in db.query(Task).join(Session, Task.session_id == Session.id)
+            .filter(Session.project_id == project_id).all()
+            if t.id in agent_manager._active_tasks
+        ]
+        if running:
+            raise HTTPException(status_code=409, detail="This project has a task running. Stop it before changing the root directory.")
+
+    if req.name is not None and req.name.strip():
+        proj.name = req.name.strip()
+    if req.description is not None:
+        proj.description = req.description
+
+    inspection = None
+    if new_path is not None:
+        proj.path = str(new_path)
+        inspection = ProjectDetector.inspect_directory(new_path)
+        proj.detected_frameworks = inspection.get("frameworks", []) or []
+        proj.detected_languages = inspection.get("languages", []) or []
+        if inspection.get("branch"):
+            proj.default_branch = inspection["branch"]
+        # (REA restarts by itself when the workspace differs; Ghidra's project lives under data/ghidra/<project id>.)
+    db.commit()
+    db.refresh(proj)
+    if new_path is not None:
+        # the stored repo index is only valid for the folder it was built from; this rebuilds it for the new root
+        background.add_task(_index_project_in_background, proj.id, proj.path)
+    return {"project": proj, "inspection": inspection, "root_changed": new_path is not None}
+
 
 # --- Sessions ---
 VALID_MODES = ("standard", "reverse_engineering")
@@ -479,7 +317,25 @@ def _session_mode_fields(req) -> dict:
     if mode not in VALID_MODES:
         raise HTTPException(status_code=400, detail=f"mode must be one of {', '.join(VALID_MODES)}")
     unlimited = req.unlimited_steps if req.unlimited_steps is not None else (mode == "reverse_engineering")
-    return {"mode": mode, "unlimited_steps": bool(unlimited)}
+    try:
+        step_limit = clean_step_limit(req.step_limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"mode": mode, "unlimited_steps": bool(unlimited), "step_limit": step_limit}
+
+
+@router.get("/settings/step-limit")
+def get_step_limit_setting(db: DBSession = Depends(get_db)):
+    return {"default_step_limit": get_default_step_limit(db), "built_in": DEFAULT_STEPS, "max": MAX_STEP_LIMIT}
+
+
+@router.put("/settings/step-limit")
+def put_step_limit_setting(req: StepLimitSettingRequest, db: DBSession = Depends(get_db)):
+    try:
+        value = set_default_step_limit(db, req.default_step_limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"default_step_limit": value, "built_in": DEFAULT_STEPS, "max": MAX_STEP_LIMIT}
 
 
 @router.get("/projects/{project_id}/sessions")
@@ -580,6 +436,11 @@ def update_session(session_id: str, req: SessionUpdateRequest, db: DBSession = D
     if req.unlimited_steps is not None:
         session.unlimited_steps = bool(req.unlimited_steps)
         # A task that is already running notices the change at its next step (the loop re-reads the session each step).
+    if req.step_limit is not None:
+        try:
+            session.step_limit = clean_step_limit(req.step_limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     db.commit()
     db.refresh(session)
     return session
@@ -613,7 +474,8 @@ async def post_message(session_id: str, req: MessageSendRequest, db: DBSession =
     db.commit()
 
     # Create task & start agent loop
-    task = Task(session_id=session.id, prompt=content, status="Created")
+    task = Task(session_id=session.id, prompt=content, status="Created",
+                max_iterations=effective_step_limit(db, session) or DEFAULT_STEPS)
     db.add(task)
     db.commit()
     db.refresh(task)
@@ -684,14 +546,47 @@ async def cancel_task(task_id: str, db: DBSession = Depends(get_db)):
     await _set_task_status(db, task_id, "Cancelled")
     return {"status": "cancelled"}
 
-# --- Filesystem & Editor ---
-@router.get("/projects/{project_id}/files")
-def list_project_files(project_id: str, subpath: str = ".", db: DBSession = Depends(get_db)):
+# --- Non-blocking workspace refresh -------------------------------------------------------------------------------------
+# The file tree and `git status` can be slow on big repositories. They run in worker threads, identical requests that arrive
+# while one is running share it (the UI polls every few seconds and also has a Refresh button, so without this they pile up
+# and starve the thread pool), and each has a time limit so a refresh can never hang the UI.
+_inflight_reads: dict = {}
+READ_TIMEOUT_SECONDS = 25
+
+
+async def _coalesced(key: str, fn, *args, force: bool = False):
+    existing = _inflight_reads.get(key)
+    if existing is not None and not existing.done() and not force:
+        return await asyncio.wait_for(asyncio.shield(existing), READ_TIMEOUT_SECONDS)
+    task = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+    _inflight_reads[key] = task
+
+    def _cleanup(t, k=key):
+        if _inflight_reads.get(k) is t:
+            _inflight_reads.pop(k, None)
+        if not t.cancelled():
+            t.exception()          # mark as retrieved: a failed background read must not log "never retrieved"
+
+    task.add_done_callback(_cleanup)
+    return await asyncio.wait_for(asyncio.shield(task), READ_TIMEOUT_SECONDS)
+
+
+def _project_path(db: DBSession, project_id: str) -> Path:
     proj = db.query(Project).filter(Project.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project not found")
-    fs = FilesystemTools(Path(proj.path))
-    return fs.list_dir(subpath=subpath)
+    return Path(proj.path)
+
+
+# --- Filesystem & Editor ---
+@router.get("/projects/{project_id}/files")
+async def list_project_files(project_id: str, subpath: str = ".", force: bool = False, db: DBSession = Depends(get_db)):
+    root = _project_path(db, project_id)
+    db.close()                      # do not hold a connection while a slow disk walk runs
+    try:
+        return await _coalesced(f"files:{root}:{subpath}", FilesystemTools(root).list_dir, subpath, 3, MAX_TREE_ENTRIES, force=force)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail=f"Listing {root} took longer than {READ_TIMEOUT_SECONDS}s. Try again in a moment.")
 
 @router.get("/projects/{project_id}/file")
 def read_project_file(project_id: str, filepath: str, db: DBSession = Depends(get_db)):
@@ -711,11 +606,15 @@ def save_project_file(project_id: str, req: FileSaveRequest, db: DBSession = Dep
 
 # --- Git Operations ---
 @router.get("/projects/{project_id}/git/status")
-def get_git_status(project_id: str, db: DBSession = Depends(get_db)):
-    proj = db.query(Project).filter(Project.id == project_id).first()
-    if not proj:
-        raise HTTPException(status_code=404, detail="Project not found")
-    return GitManager.get_status(Path(proj.path))
+async def get_git_status(project_id: str, force: bool = False, db: DBSession = Depends(get_db)):
+    root = _project_path(db, project_id)
+    db.close()
+    try:
+        return await _coalesced(f"git:{root}", GitManager.get_status, root, force=force)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="git status took too long (a very large working tree?). Showing the last result; try again.")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"git status failed: {exc}")
 
 @router.get("/projects/{project_id}/git/diff")
 def get_git_diff(project_id: str, cached: bool = False, db: DBSession = Depends(get_db)):
@@ -945,11 +844,14 @@ def get_fallback_queue(db: DBSession = Depends(get_db)):
             "status": acc.status,
             "rate_limit_reason": acc.rate_limit_reason,
             "reset_at": acc.reset_at.isoformat() if acc.reset_at else None,
-            "rate_limit_delay_seconds": acc.rate_limit_delay_seconds or 2.0,
+            "rate_limit_delay_seconds": acc.rate_limit_delay_seconds if acc.rate_limit_delay_seconds is not None else 2.0,
             "rate_limit_delay_manual": bool(acc.rate_limit_delay_manual),
+            # what is actually waited between calls right now (manual value, or the learned probe)
+            "rate_limit_delay_current": round(fallback_queue_manager.current_delay(acc), 3),
+            "rate_limit_samples": len(acc.rate_limit_samples or []),
             **_account_stats(db, acc, accounts),
         })
-    return result
+    return result
 
 @router.get("/settings/fallback-queue/accounts/{account_id}/models")
 async def get_account_models(account_id: str, refresh: bool = Query(False), db: DBSession = Depends(get_db)):
@@ -1026,6 +928,9 @@ async def create_fallback_account(req: ProviderAccountCreateRequest, db: DBSessi
         enabled=req.enabled,
         status="available",
     )
+    if req.rate_limit_delay_seconds is not None:
+        acc.rate_limit_delay_seconds = max(0.0, min(MAX_DELAY, float(req.rate_limit_delay_seconds)))
+        acc.rate_limit_delay_manual = True
     db.add(acc)
     db.commit()
     db.refresh(acc)
@@ -1054,14 +959,22 @@ async def update_fallback_account(account_id: str, req: ProviderAccountUpdateReq
         acc.priority_order = req.priority_order
     if req.enabled is not None:
         acc.enabled = req.enabled
-    if req.rate_limit_delay_seconds is not None:
-        acc.rate_limit_delay_seconds = float(req.rate_limit_delay_seconds)
-        acc.rate_limit_delay_manual = True
-        acc.rate_limit_delay_updated_at = get_utc_now()
-    db.commit()
+    if req.rate_limit_delay_manual is False:
+        # back to automatic pacing (optionally restarting the learning from the given value)
+        fallback_queue_manager.set_auto_delay(db, acc.id, req.rate_limit_delay_seconds)
+    elif req.rate_limit_delay_seconds is not None:
+        fallback_queue_manager.set_manual_delay(db, acc.id, req.rate_limit_delay_seconds)
+    elif req.rate_limit_delay_manual is True and not acc.rate_limit_delay_manual:
+        fallback_queue_manager.set_manual_delay(db, acc.id, fallback_queue_manager.current_delay(acc))
+    db.commit()
     response = {"status": "ok", "account_id": acc.id, "verified": None}
-    # Every saved edit (and every manual re-enable) must prove the connection works again.
-    if req.enabled is not False:
+    # Changing the connection (key, URL, model) or re-enabling must prove the connection works again.
+    # Pure pacing / label / priority edits do not touch the connection, so they cost no API call.
+    connection_changed = bool(
+        (req.api_key is not None and req.api_key.strip()) or req.base_url is not None
+        or req.default_model is not None or req.enabled is True
+    )
+    if connection_changed and req.enabled is not False:
         result = await fallback_queue_manager.verify_and_apply(db, acc)
         response.update(_verification_payload(result))
     return response

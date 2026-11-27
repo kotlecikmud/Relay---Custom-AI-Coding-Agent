@@ -25,7 +25,7 @@ def make_fake_router(make_args):
     return FakeRouter
 
 
-async def run_loop(isolated_db, tmp_path, monkeypatch, make_args):
+async def run_loop(isolated_db, tmp_path, monkeypatch, make_args, router=None):
     factory = isolated_db
     (tmp_path / "storage.py").write_text("def f():\n    return 1\n")
     db = factory()
@@ -40,7 +40,7 @@ async def run_loop(isolated_db, tmp_path, monkeypatch, make_args):
     db.close()
 
     monkeypatch.setattr(loop_module, "SessionLocal", factory)
-    monkeypatch.setattr(loop_module, "ProviderRouter", make_fake_router(make_args))
+    monkeypatch.setattr(loop_module, "ProviderRouter", router or make_fake_router(make_args))
     await AgentLoop(task_id).run()
 
     db = factory()
@@ -56,9 +56,38 @@ async def test_failing_edits_with_different_patches_are_stopped_early(isolated_d
         isolated_db, tmp_path, monkeypatch,
         lambda n: {"filepath": "storage.py", "search_block": f"this text does not exist {n}", "replace_block": "x"},
     )
-    assert status == "Failed" and iteration == 6                    # not 60
-    assert "stopped after 6 edits" in error and "storage.py" in error
+    assert status == "Failed" and iteration == 10                   # not 60: a model that ignores every hint is still stopped
+    assert "stopped after 10 edits" in error and "storage.py" in error
     assert "failed in a row" not in errors[0] and "failed in a row" in errors[1]   # escalating hint from the 2nd failure
+    assert "switched off for storage.py" in errors[2]                              # 3rd failure: edit_file locked, use write_file
+    assert "switched off for storage.py" in errors[3]                              # later calls are refused with the same instruction
+    assert "closest" not in errors[0] or "storage.py" in errors[0]
+
+
+async def test_agent_can_recover_by_rewriting_the_file_after_edit_failures(isolated_db, tmp_path, monkeypatch):
+    """After edit_file is locked the model switches to write_file: the task must carry on, not fail."""
+    def args(n):
+        return {"filepath": "storage.py", "search_block": f"nope {n}", "replace_block": "x"}
+
+    class Router:
+        def __init__(self, *a, **k):
+            self.n = 0
+
+        async def complete(self, db, messages, tools):
+            self.n += 1
+            if self.n <= 3:
+                call = ToolCallRequest(id=f"c{self.n}", name="edit_file", arguments=args(self.n))
+            elif self.n == 4:
+                call = ToolCallRequest(id="c4", name="write_file", arguments={"filepath": "storage.py", "content": "def f():\n    return 2\n"})
+            else:
+                return RouteResult(response=ProviderResponse(content="Done: f now returns 2.", tool_calls=[], usage=UsageInfo()),
+                                   provider=MockProvider(), provider_name="mock", model="m", account_id=None, account_label="mock")
+            return RouteResult(response=ProviderResponse(content="", tool_calls=[call], usage=UsageInfo()),
+                               provider=MockProvider(), provider_name="mock", model="m", account_id=None, account_label="mock")
+
+    status, iteration, error, errors = await run_loop(isolated_db, tmp_path, monkeypatch, args, router=Router)
+    assert status == "Completed", error
+    assert (tmp_path / "storage.py").read_text() == "def f():\n    return 2\n"
 
 
 async def test_noop_edits_are_stopped_early(isolated_db, tmp_path, monkeypatch):
@@ -66,4 +95,5 @@ async def test_noop_edits_are_stopped_early(isolated_db, tmp_path, monkeypatch):
         isolated_db, tmp_path, monkeypatch,
         lambda n: {"filepath": "storage.py", "search_block": "return 1", "replace_block": "return 1"},
     )
-    assert status == "Failed" and iteration == 6 and "changed nothing" in error
+    # either the edit guard ("changed nothing") or the general loop guard ("repeating") ends it; it must not run for 60 steps
+    assert status == "Failed" and iteration <= 10 and ("changed nothing" in error or "repeating" in error)

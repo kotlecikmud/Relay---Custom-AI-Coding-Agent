@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting, LiveStatus, OpenFile, ViewMode, CompareBase, FileChange, PlanReview } from '../types';
+import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting, LiveStatus, OpenFile, ViewMode, CompareBase, FileChange, PlanReview, LiveEdit } from '../types';
 
 interface AppState {
   // Navigation
@@ -54,6 +54,12 @@ interface AppState {
   setPlan: (plan: PlanReview | null) => void;
   updatePlanStep: (stepNumber: number, status: string, note?: string) => void;
 
+  // Edits being typed by the model right now, shown live in the chat
+  liveEdits: LiveEdit[];
+  upsertLiveEdit: (edit: LiveEdit) => void;
+  finishLiveEdit: (callId: string, state: 'applied' | 'failed', note?: string) => void;
+  clearLiveEdits: () => void;
+
   // Compact progress ("Thinking...", "Reading foo.py") and tool-detail visibility
   liveStatus: LiveStatus | null;
   setLiveStatus: (status: LiveStatus | null) => void;
@@ -70,7 +76,7 @@ interface AppState {
   toggleRightSidebar: () => void;
 
   rightSidebarWidth: number;
-  setRightSidebarWidth: (width: number) => void;
+  setRightSidebarWidth: (width: number) => void;
   // Which API key (account) is serving the agent right now + a counter that tells panels to re-read key usage
   activeAccountId: string | null;
   setActiveAccountId: (id: string | null) => void;
@@ -234,6 +240,24 @@ export const useAppStore = create<AppState>((set) => ({
         : {}
     ),
 
+  liveEdits: [],
+  upsertLiveEdit: (edit) =>
+    set((state) => {
+      // A new model reply starts: finished cards of the previous reply go away, unfinished ones stay until they resolve.
+      const kept = state.liveEdits.filter((e) => e.streamId === edit.streamId || e.state === 'streaming' || e.state === 'ready');
+      const i = kept.findIndex((e) => e.key === edit.key);
+      if (i < 0) return { liveEdits: [...kept, edit] };
+      const prev = kept[i];
+      // Never let a late, throttled update overwrite a result (applied / failed) that is already known.
+      const merged: LiveEdit = prev.state === 'applied' || prev.state === 'failed'
+        ? { ...edit, state: prev.state, note: prev.note, streaming: false }
+        : edit;
+      return { liveEdits: kept.map((e, j) => (j === i ? merged : e)) };
+    }),
+  finishLiveEdit: (callId, state, note) =>
+    set((s) => ({ liveEdits: s.liveEdits.map((e) => (e.callId === callId ? { ...e, state, note, streaming: false } : e)) })),
+  clearLiveEdits: () => set({ liveEdits: [] }),
+
   liveStatus: null,
   setLiveStatus: (status) => set({ liveStatus: status }),
   showToolDetails: false,
@@ -248,7 +272,7 @@ export const useAppStore = create<AppState>((set) => ({
   toggleRightSidebar: () => set((state) => ({ rightSidebarCollapsed: !state.rightSidebarCollapsed })),
 
   rightSidebarWidth: 420,
-  setRightSidebarWidth: (width) => set({ rightSidebarWidth: Math.max(300, Math.min(1000, width)) }),
+  setRightSidebarWidth: (width) => set({ rightSidebarWidth: Math.max(300, Math.min(1000, width)) }),
   activeAccountId: null,
   setActiveAccountId: (id) => set({ activeAccountId: id }),
   accountsVersion: 0,

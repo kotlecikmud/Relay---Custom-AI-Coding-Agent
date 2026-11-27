@@ -41,6 +41,14 @@ class GitManager:
     def get_repo(path: Path) -> git.Repo:
         return git.Repo(path)
 
+    GIT_TIMEOUT_SECONDS = 20     # a git child process that runs longer is killed, so status can never hang forever
+
+    @staticmethod
+    def _timeout_kwargs() -> dict:
+        """GitPython cannot kill a timed-out child process on Windows ("Method is not supported on Windows"), so the
+        option is only passed elsewhere. On Windows the API route's own time limit keeps the UI responsive instead."""
+        import os
+        return {} if os.name == "nt" else {"kill_after_timeout": GitManager.GIT_TIMEOUT_SECONDS}
     MAX_UNTRACKED = 500
     # Untracked folders that are never worth listing file by file (virtual environments are detected separately)
     _NOISE_DIRS = {"node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", "dist", "build"}
@@ -57,7 +65,8 @@ class GitManager:
         from backend.tools.venv import is_venv
 
         repo = git.Repo(path)
-        raw = repo.git.status("--porcelain=v1", "-z", "--untracked-files=normal", strip_newline_in_stdout=False)
+        raw = repo.git.status("--porcelain=v1", "-z", "--untracked-files=normal", strip_newline_in_stdout=False,
+                              **GitManager._timeout_kwargs())
         modified: List[str] = []
         staged: List[str] = []
         untracked: List[str] = []
@@ -93,7 +102,8 @@ class GitManager:
                 hidden.append(name)
                 continue
             try:
-                listed = repo.git.ls_files("--others", "--exclude-standard", "-z", "--", name).split("\0")
+                listed = repo.git.ls_files("--others", "--exclude-standard", "-z", "--", name,
+                                           **GitManager._timeout_kwargs()).split("\0")
             except Exception:
                 listed = []
             expanded.extend(f for f in listed if f)

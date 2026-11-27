@@ -14,7 +14,9 @@ import {
   FileCode,
   Download,
   Upload,
+  FolderInput,
 } from 'lucide-react';
+import { ChangeRootModal } from '../components/ChangeRootModal';
 
 export const DashboardView: React.FC = () => {
   const { projects, setProjects, setActiveProject, setCurrentView, setActiveSession, setSessions } = useAppStore();
@@ -23,6 +25,7 @@ export const DashboardView: React.FC = () => {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [projectToDelete, setProjectToDelete] = useState<any | null>(null);
+  const [projectToMove, setProjectToMove] = useState<any | null>(null);
   const [deleteFilesOnDisk, setDeleteFilesOnDisk] = useState(false);
 
   // Import states
@@ -281,6 +284,16 @@ export const DashboardView: React.FC = () => {
                           title="Export Project (JSON)"
                         >
                           <Download className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setProjectToMove(proj);
+                          }}
+                          className="p-1.5 text-slate-500 hover:text-indigo-400 hover:bg-indigo-950/40 rounded-lg transition-colors"
+                          title="Change root directory"
+                        >
+                          <FolderInput className="w-4 h-4" />
                         </button>
                         <button
                           onClick={(e) => {
@@ -602,6 +615,17 @@ export const DashboardView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {projectToMove && (
+        <ChangeRootModal
+          project={projectToMove}
+          onClose={() => setProjectToMove(null)}
+          onChanged={(updated) => {
+            setProjects(projects.map((p) => (p.id === updated.id ? updated : p)));
+            setProjectToMove(null);
+          }}
+        />
       )}
 
       {/* Import Project Modal */}

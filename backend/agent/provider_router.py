@@ -111,6 +111,9 @@ class ProviderRouter:
         self._should_cancel = should_cancel
         self._last_failure: Optional[str] = None
         self._failed_label: Optional[str] = None
+        # Optional async callable({"kind": "text"|"tool", ...}) awaited while a reply is generated (live edits in the chat).
+        # Only providers that really stream (supports_live_stream) use it; the others deliver the whole reply at once.
+        self.on_delta: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None
 
     # ------------------------------------------------------------------ helpers
     async def _progress(self, phase: str, text: str) -> None:
@@ -131,6 +134,11 @@ class ProviderRouter:
                 return 1
             return 2
         return sorted(accounts, key=rank)  # sorted() is stable: queue priority order kept inside a rank
+
+    def _stream_kwargs(self, provider: BaseProvider) -> Dict[str, Any]:
+        if self.on_delta is not None and getattr(provider, "supports_live_stream", False):
+            return {"on_delta": self.on_delta}
+        return {}
 
     @staticmethod
     def _label(acc: ProviderAccount) -> str:
@@ -206,10 +214,11 @@ class ProviderRouter:
             info: Optional[ErrorInfo] = None
             transient_tries = 0
             too_large_tries = 0
+            used_delay: Optional[float] = None
             while True:
                 try:
-                    await fallback_queue_manager.enforce_delay(db, acc.id)
-                    response = await provider.chat_complete(messages=call_messages, tools=tools, model=model)
+                    used_delay = await fallback_queue_manager.enforce_delay(db, acc.id)
+                    response = await provider.chat_complete(messages=call_messages, tools=tools, model=model, **self._stream_kwargs(provider))
                 except Exception as exc:
                     info = classify_error(exc)
                     if info.kind == "too_large" and too_large_tries < len(TOO_LARGE_SAFETY) and not self._should_cancel():
@@ -232,6 +241,11 @@ class ProviderRouter:
                         continue
                     break
                 else:
+                    try:
+                        # this delay did not trigger a limit: it feeds the learned median (and maybe a lower probe)
+                        fallback_queue_manager.record_call_success(db, acc.id, used_delay)
+                    except Exception:
+                        logger.exception("could not record pacing for %s", acc.id)
                     return await self._on_success(db, acc, provider, response, model)
 
             assert info is not None
@@ -248,7 +262,7 @@ class ProviderRouter:
         nxt_label = self._label(nxt) if nxt else None
         if info.kind in ("quota", "rate_limit"):
             reset_at = datetime.now(timezone.utc) + timedelta(seconds=info.cooldown_seconds())
-            fallback_queue_manager.mark_rate_limited(db, acc.id, info.reason, reset_at)
+            fallback_queue_manager.mark_rate_limited(db, acc.id, info.reason, reset_at, kind=info.kind)
             await self._emit("account_rate_limited", {
                 "account_id": acc.id, "label": label, "kind": info.kind,
                 "reset_at": reset_at.isoformat(), "reason": info.reason,
@@ -261,7 +275,7 @@ class ProviderRouter:
             await self._progress("switching", f"{label} rejected its API key — " + (f"switching to {nxt_label}..." if nxt_label else "no other key available..."))
         elif info.kind == "transient":
             reset_at = datetime.now(timezone.utc) + timedelta(seconds=TRANSIENT_PARK_SECONDS)
-            fallback_queue_manager.mark_rate_limited(db, acc.id, f"Temporarily unavailable: {info.reason}", reset_at)
+            fallback_queue_manager.mark_rate_limited(db, acc.id, f"Temporarily unavailable: {info.reason}", reset_at, kind="transient")
             await self._progress("switching", f"{label} is unreachable — " + (f"switching to {nxt_label}..." if nxt_label else "no other key available..."))
         elif info.kind == "too_large":  # not the key's fault and not a quota: do not park it
             lim = f" (limit {info.limit_tokens} tokens per request)" if info.limit_tokens else ""
@@ -316,7 +330,8 @@ class ProviderRouter:
             primary = p_name == self.provider_name
             try:
                 provider = provider_registry.get_provider(p_name, db=db)
-                response = await provider.chat_complete(messages=messages, tools=tools, model=self.model if primary else None)
+                response = await provider.chat_complete(messages=messages, tools=tools, model=self.model if primary else None,
+                                                        **self._stream_kwargs(provider))
             except (PermissionError, ValueError) as cfg_err:
                 errors.append(f"{p_name}: {cfg_err}")
                 if primary:

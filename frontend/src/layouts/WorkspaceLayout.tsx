@@ -24,6 +24,9 @@ export const WorkspaceLayout: React.FC = () => {
     setActiveSession,
     setSessions,
     applyAgentChange,
+    upsertLiveEdit,
+    finishLiveEdit,
+    clearLiveEdits,
     invalidateGitBases,
     setActiveAccountId,
     bumpAccounts,
@@ -59,7 +62,7 @@ export const WorkspaceLayout: React.FC = () => {
 
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
-  };
+  };
   // Load project sessions, files & git status
   useEffect(() => {
     if (!activeProject) return;
@@ -121,6 +124,7 @@ export const WorkspaceLayout: React.FC = () => {
 
     setActiveAccountId(null);
     setPlan(null);
+    clearLiveEdits();
     api.getSession(activeSession.id).then((res) => {
       setMessages(res.messages || []);
       if (res.tasks && res.tasks.length > 0) {
@@ -211,6 +215,36 @@ export const WorkspaceLayout: React.FC = () => {
       bumpAccounts();
     });
 
+    // The model is typing an edit (or has just finished typing it): show it in the chat right away, before any file is written
+    eventSource.addEventListener('tool_stream', (e) => {
+      try {
+        const d = JSON.parse(e.data);
+        upsertLiveEdit({
+          key: `${d.stream_id}:${d.index}`,
+          streamId: d.stream_id,
+          index: d.index,
+          callId: d.call_id || undefined,
+          name: d.name,
+          filepath: d.filepath || '',
+          searchBlock: d.search_block ?? undefined,
+          replaceBlock: d.replace_block ?? undefined,
+          content: d.content ?? undefined,
+          streaming: !d.final,
+          state: d.final ? 'ready' : 'streaming',
+        });
+      } catch {
+        /* ignore a malformed event */
+      }
+    });
+    eventSource.addEventListener('tool_failed', (e) => {
+      try {
+        const d = JSON.parse(e.data);
+        finishLiveEdit(d.tool_call_id, 'failed', d.error);
+      } catch {
+        /* ignore */
+      }
+    });
+
     // The agent wrote / edited / deleted a file: open it in the centre workspace as a diff tab
     eventSource.addEventListener('file_changed', (e) => {
       applyAgentChange(JSON.parse(e.data));
@@ -266,7 +300,13 @@ export const WorkspaceLayout: React.FC = () => {
     eventSource.addEventListener('tool_completed', (e) => {
       // A commit moves Git HEAD, so open diffs must re-read their baseline
       try {
-        if (JSON.parse(e.data).tool_name === 'git_commit') invalidateGitBases();
+        const d = JSON.parse(e.data);
+        if (d.tool_name === 'git_commit') invalidateGitBases();
+        if (d.tool_name === 'edit_file' || d.tool_name === 'write_file') {
+          const mode = d.result?.match_mode;
+          const note = d.result?.status === 'unchanged' ? 'no change' : mode && !String(mode).startsWith('exact') ? `matched: ${String(mode).replace(/_/g, ' ')}` : undefined;
+          finishLiveEdit(d.tool_call_id, 'applied', note);
+        }
       } catch {
         /* ignore malformed event */
       }

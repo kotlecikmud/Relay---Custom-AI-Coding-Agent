@@ -26,7 +26,8 @@ import {
   ImagePlus,
   X,
 } from 'lucide-react';import { buildChatItems, describeCall, summarizeActivity } from './chatActivity';
-import type { ProviderAccountInfo, ImageAttachment } from '../types';
+import type { ProviderAccountInfo, ImageAttachment, LiveEdit } from '../types';
+import { StepLimitField, RateDelayField } from './HeaderLimitFields';
 import { fileToAttachment, toDataUrl, MAX_IMAGES } from '../utils/images';
 import { PlanCard } from './PlanCard';
 
@@ -69,6 +70,80 @@ const LiveLine: React.FC<{ phase: string; text: string }> = ({ phase, text }) =>
         {phase === 'thinking' && text === 'Thinking...' ? <ThinkingDots /> : text}
       </span>
       {secs >= 10 && <span className="shrink-0 text-slate-500">· {secs}s</span>}
+    </div>
+  );
+};
+
+const splitLines = (text?: string): string[] => (text ? text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n') : []);
+const MAX_LIVE_LINES = 400;
+
+/**
+ * An edit as the model types it: removed lines in red, added lines in green, growing live. It appears the moment the model
+ * starts the tool call - well before the file is written - and settles into "applied" / "failed" when the tool has run.
+ */
+const LiveEditCard: React.FC<{ edit: LiveEdit }> = ({ edit }) => {
+  const [open, setOpen] = useState(true);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const removed = edit.name === 'edit_file' ? splitLines(edit.searchBlock) : [];
+  const added = splitLines(edit.name === 'edit_file' ? edit.replaceBlock : edit.content);
+  const busy = edit.state === 'streaming' || edit.state === 'ready';
+
+  useEffect(() => {
+    if (edit.state === 'applied') setOpen(false);       // a finished edit folds up; click to look at it again
+  }, [edit.state]);
+  useEffect(() => {
+    if (edit.state === 'streaming' && bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+  }, [edit.searchBlock, edit.replaceBlock, edit.content, edit.state]);
+
+  const verb = edit.name === 'write_file' ? 'Writing' : 'Editing';
+  const shownAdded = added.length > MAX_LIVE_LINES ? added.slice(-MAX_LIVE_LINES) : added;
+  const stateColor = edit.state === 'failed' ? 'text-red-300' : edit.state === 'applied' ? 'text-emerald-300' : 'text-indigo-300';
+  return (
+    <div className={`rounded-md border text-[11px] ${edit.state === 'failed' ? 'border-red-500/40' : 'border-slate-800'} bg-slate-900/70`}>
+      <button onClick={() => setOpen(!open)} className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left hover:bg-slate-900">
+        {open ? <ChevronDown className="h-3 w-3 shrink-0 text-slate-500" /> : <ChevronRight className="h-3 w-3 shrink-0 text-slate-500" />}
+        {busy ? (
+          <span className="relative flex h-2 w-2 shrink-0">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-60" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-indigo-400" />
+          </span>
+        ) : edit.state === 'failed' ? (
+          <XCircle className="h-3 w-3 shrink-0 text-red-400" />
+        ) : (
+          <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+        )}
+        <span className="min-w-0 flex-1 truncate font-mono text-slate-200" title={edit.filepath}>
+          {verb} {edit.filepath || '…'}
+        </span>
+        <span className="shrink-0 font-mono text-[10px]">
+          {removed.length > 0 && <span className="text-red-400">−{removed.length} </span>}
+          <span className="text-emerald-400">+{added.length}</span>
+        </span>
+        <span className={`shrink-0 text-[10px] ${stateColor}`}>
+          {edit.state === 'streaming' ? 'typing…' : edit.state === 'ready' ? 'applying…' : edit.state === 'applied' ? 'applied' : 'failed'}
+        </span>
+      </button>
+      {edit.state === 'failed' && edit.note && (
+        <div className="border-t border-red-500/20 px-2 py-1 text-[10.5px] text-red-300/90 whitespace-pre-wrap break-words max-h-24 overflow-y-auto">{edit.note}</div>
+      )}
+      {edit.state === 'applied' && edit.note && <div className="border-t border-slate-800 px-2 py-0.5 text-[10px] text-slate-500">{edit.note}</div>}
+      {open && (removed.length > 0 || added.length > 0) && (
+        <div ref={bodyRef} className="max-h-64 overflow-auto border-t border-slate-800 font-mono text-[10.5px] leading-snug">
+          {removed.map((l, i) => (
+            <div key={`r${i}`} className="whitespace-pre bg-red-500/10 px-2 text-red-200">
+              <span className="select-none text-red-400/70">- </span>{l || ' '}
+            </div>
+          ))}
+          {added.length > shownAdded.length && (
+            <div className="px-2 py-0.5 text-[10px] text-slate-500">… {added.length - shownAdded.length} earlier lines not shown</div>
+          )}
+          {shownAdded.map((l, i) => (
+            <div key={`a${i}`} className="whitespace-pre bg-emerald-500/10 px-2 text-emerald-200">
+              <span className="select-none text-emerald-400/70">+ </span>{l || ' '}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
@@ -117,6 +192,8 @@ export const RightPanel: React.FC = () => {
     setActiveTask,
     setPendingApproval,
     liveStatus,
+    liveEdits,
+    clearLiveEdits,
     showToolDetails,
     toggleToolDetails,
     activeAccountId,
@@ -297,6 +374,7 @@ export const RightPanel: React.FC = () => {
 
     const promptText = inputPrompt.trim();
     const sentImages = attachments;
+    clearLiveEdits();
     setSending(true);
     setAttachError(null);
 
@@ -373,17 +451,6 @@ export const RightPanel: React.FC = () => {
       setActiveAccountId(null);
     } catch (err) {
       console.error('Failed to switch provider', err);
-    }
-  };
-
-  const handleStepLimitToggle = async () => {
-    if (!activeSession) return;
-    try {
-      // unlimited_steps = true turns the 60/120-step boundary OFF; it also applies to a task that is already running
-      const updated = await api.updateSession(activeSession.id, { unlimited_steps: !activeSession.unlimited_steps });
-      setActiveSession(updated);
-    } catch (err) {
-      console.error('Failed to change step limit', err);
     }
   };
 
@@ -497,28 +564,7 @@ export const RightPanel: React.FC = () => {
             </select>
           </div>
 
-          <div>
-            <label className="text-[10px] uppercase font-semibold text-slate-500 block mb-0.5">Step limit</label>
-            <button
-              type="button"
-              onClick={handleStepLimitToggle}
-              role="switch"
-              aria-checked={!activeSession?.unlimited_steps}
-              title={
-                activeSession?.unlimited_steps
-                  ? 'No step limit: the agent works until the task is done. Click to restore the 60-step budget (extendable to 120).'
-                  : 'The agent stops after 60 steps (auto-extended to 120 while it makes progress). Click to remove the limit.'
-              }
-              className="w-full flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs hover:border-slate-600"
-            >
-              <span className={activeSession?.unlimited_steps ? 'text-amber-300' : 'text-slate-200'}>
-                {activeSession?.unlimited_steps ? 'Off (unlimited)' : 'On (60 / 120)'}
-              </span>
-              <span className={`inline-block w-7 h-4 rounded-full relative transition-colors ${activeSession?.unlimited_steps ? 'bg-slate-700' : 'bg-emerald-600'}`}>
-                <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${activeSession?.unlimited_steps ? 'left-0.5' : 'left-3.5'}`} />
-              </span>
-            </button>
-          </div>
+          {activeSession && <StepLimitField session={activeSession} onUpdated={setActiveSession} />}
         </div>
 
         {currentAccount && (
@@ -546,15 +592,8 @@ export const RightPanel: React.FC = () => {
                 </span>
               </div>
             )}
+            <RateDelayField account={currentAccount} onSaved={() => useAppStore.getState().bumpAccounts()} />
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] text-slate-500" title="Inter-request delay between calls to this API key">Rate-limit delay</span>
-              <div className="flex items-center gap-1">
-                <span className="font-mono text-[10.5px] text-slate-300" title={currentAccount.rate_limit_delay_manual ? "Manually configured delay" : "Auto-learned rate-limit delay"}>
-                  {(currentAccount.rate_limit_delay_seconds ?? 2.0).toFixed(1)}s
-                  {currentAccount.rate_limit_delay_manual && <span className="text-[9px] text-indigo-400 ml-0.5">(manual)</span>}
-                </span>
-              </div>
-            </div>            <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] text-slate-500">Tokens used (this key)</span>
               <span
                 className="font-mono text-[11px] text-slate-200"
@@ -792,6 +831,11 @@ export const RightPanel: React.FC = () => {
                 </div>
               );
             })}
+
+            {/* Edits as the model types them (before the file is written) */}
+            {liveEdits.map((edit) => (
+              <LiveEditCard key={edit.key} edit={edit} />
+            ))}
 
             {/* Live one-line status: "Thinking...", "Reading foo.py", "Quota reached on ... switching ..." */}
             {live && <LiveLine phase={live.phase} text={live.text} />}

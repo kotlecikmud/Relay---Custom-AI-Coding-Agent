@@ -42,6 +42,7 @@ class OpenAICompatibleProvider(BaseProvider):
     """
     Adapter for OpenAI, Groq, Ollama (/v1), LM Studio (/v1), and vLLM (/v1).
     """
+    supports_live_stream = True   # chat_complete(on_delta=...) reports text and tool-call arguments while they are generated
     def __init__(
         self,
         provider_name: str = "openai",
@@ -109,13 +110,77 @@ class OpenAICompatibleProvider(BaseProvider):
         except (TypeError, ValueError):
             return {}
 
+    async def _post_streaming(self, headers: Dict[str, str], payload: Dict[str, Any], on_delta: Any):
+        """POST with stream=true, report deltas, and rebuild the dict a non-streaming call would have returned."""
+        payload = {**payload, "stream": True}
+        if self.provider_name in ("openai", "groq"):
+            payload["stream_options"] = {"include_usage": True}
+        content_parts: List[str] = []
+        calls: Dict[int, Dict[str, Any]] = {}
+        finish_reason: Optional[str] = None
+        usage: Dict[str, Any] = {}
+        # connect/read timeouts apply between chunks, so a long generation is fine; a dead connection still fails
+        timeout = httpx.Timeout(120.0, connect=30.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            async with client.stream("POST", f"{self.base_url}/chat/completions", headers=headers, json=payload) as response:
+                if response.status_code != 200:
+                    body = (await response.aread()).decode("utf-8", errors="replace")
+                    raise_for_http_error(self.provider_name, response.status_code, body, response.headers)
+                rate_limits = parse_rate_limit_headers(response.headers)
+                async for line in response.aiter_lines():
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    chunk_text = line[5:].strip()
+                    if chunk_text == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(chunk_text)
+                    except ValueError:
+                        continue
+                    if chunk.get("error"):
+                        raise_for_http_error(self.provider_name, int(chunk["error"].get("code") or 500) if str(chunk["error"].get("code") or "").isdigit() else 500,
+                                             json.dumps(chunk), response.headers)
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                    for choice in chunk.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        if choice.get("finish_reason"):
+                            finish_reason = choice["finish_reason"]
+                        text = delta.get("content")
+                        if text:
+                            content_parts.append(text)
+                            await on_delta({"kind": "text", "delta": text})
+                        for tcd in delta.get("tool_calls") or []:
+                            idx = int(tcd.get("index") or 0)
+                            slot = calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                            if tcd.get("id"):
+                                slot["id"] = tcd["id"]
+                            fn = tcd.get("function") or {}
+                            if fn.get("name"):
+                                slot["name"] += fn["name"] if slot["name"] != fn["name"] else ""
+                            if fn.get("arguments"):
+                                slot["arguments"] += fn["arguments"]
+                            await on_delta({"kind": "tool", "index": idx, "id": slot["id"], "name": slot["name"],
+                                            "arguments_text": slot["arguments"]})
+        message: Dict[str, Any] = {"content": "".join(content_parts)}
+        if calls:
+            message["tool_calls"] = [
+                {"id": c["id"] or f"call_{i}", "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+                for i, c in sorted(calls.items())
+            ]
+        return {"choices": [{"message": message, "finish_reason": finish_reason or "stop"}], "usage": usage}, rate_limits
+
     async def chat_complete(
         self,
         messages: List[ChatMessage],
         tools: Optional[List[ToolDefinition]] = None,
         model: Optional[str] = None,
         temperature: float = 0.2,
+        on_delta: Optional[Any] = None,
     ) -> ProviderResponse:
+        """`on_delta` (async callable, optional) is awaited with {"kind": "text", "delta"} / {"kind": "tool", "index", "id",
+        "name", "arguments_text"} while the reply is generated. The returned response is the same either way."""
         if not self.api_key:
             raise PermissionError(
                 f"{self.provider_name} API key is not configured. "
@@ -141,16 +206,19 @@ class OpenAICompatibleProvider(BaseProvider):
         if converted_tools:
             payload["tools"] = converted_tools
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            response = await client.post(
-                f"{self.base_url}/chat/completions",
-                headers=headers,
-                json=payload,
-            )
-            if response.status_code != 200:
-                raise_for_http_error(self.provider_name, response.status_code, response.text, response.headers)
-            data = response.json()
-            rate_limits = parse_rate_limit_headers(response.headers)
+        if on_delta is not None:
+            data, rate_limits = await self._post_streaming(headers, payload, on_delta)
+        else:
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                response = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                )
+                if response.status_code != 200:
+                    raise_for_http_error(self.provider_name, response.status_code, response.text, response.headers)
+                data = response.json()
+                rate_limits = parse_rate_limit_headers(response.headers)
 
         choice = data["choices"][0]
         content = choice["message"].get("content") or ""

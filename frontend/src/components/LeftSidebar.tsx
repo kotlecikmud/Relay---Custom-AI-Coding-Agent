@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { useAppStore } from '../stores/useAppStore';
 import { api } from '../services/api';
 import { syncWorkspace } from '../utils/workspaceSync';
-import { Folder, FileCode, ChevronRight, ChevronDown, GitBranch, Plus, MessageSquare, Trash2, RefreshCw, PanelLeftClose } from 'lucide-react';
+import { Folder, FileCode, ChevronRight, ChevronDown, GitBranch, Plus, MessageSquare, Trash2, RefreshCw, PanelLeftClose, FolderInput } from 'lucide-react';
+import { ChangeRootModal } from './ChangeRootModal';
 import type { FileItem } from '../types';
 
 export const LeftSidebar: React.FC = () => {
@@ -17,9 +18,10 @@ export const LeftSidebar: React.FC = () => {
     setActiveSession,
     setSessions,
     toggleLeftSidebar,
-  } = useAppStore();
+  } = useAppStore();
   const [activeTab, setActiveTab] = useState<'files' | 'git' | 'sessions'>('files');
   const [newSessionTitle, setNewSessionTitle] = useState('');
+  const [showChangeRoot, setShowChangeRoot] = useState(false);
   const [showNewSession, setShowNewSession] = useState(false);
 
   const handleCreateSession = async (e: React.FormEvent) => {
@@ -66,18 +68,19 @@ export const LeftSidebar: React.FC = () => {
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
   // Re-reads the file tree AND the git status from disk, and tells open diffs to re-read their baseline.
-  const refreshGit = async () => {
-    if (!activeProject || refreshing) return;
+  // Not awaited and never disabled: the click returns immediately, the spinner shows while the (forced) request runs, the old
+  // data stays visible, and pressing it again just starts a fresh request. A failure shows its reason instead of hanging.
+  const refreshGit = () => {
+    if (!activeProject) return;
+    const projectId = activeProject.id;
     setRefreshing(true);
     setRefreshError(null);
-    try {
-      await syncWorkspace(activeProject.id);
-      useAppStore.getState().invalidateGitBases();
-    } catch (err) {
-      setRefreshError(err instanceof Error ? err.message : 'Could not refresh.');
-    } finally {
-      setRefreshing(false);
-    }
+    useAppStore.getState().invalidateGitBases();
+    syncWorkspace(projectId, { force: true })
+      .then((result) => {
+        if (!result.ok) setRefreshError(result.gitError || result.treeError || 'Could not refresh.');
+      })
+      .finally(() => setRefreshing(false));
   };
 
   const GitFileRow: React.FC<{ path: string; marker: string; color: string }> = ({ path, marker, color }) => (
@@ -106,13 +109,35 @@ export const LeftSidebar: React.FC = () => {
           <p className="text-[11px] text-slate-500 truncate">{activeProject?.path}</p>
         </div>
         <button
+          onClick={() => setShowChangeRoot(true)}
+          className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded transition-colors ml-1"
+          title="Change root directory"
+        >
+          <FolderInput className="w-4 h-4" />
+        </button>
+        <button
           onClick={toggleLeftSidebar}
           className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded transition-colors ml-1"
           title="Collapse Left Sidebar"
         >
           <PanelLeftClose className="w-4 h-4" />
         </button>
-      </div>
+      </div>
+      {showChangeRoot && activeProject && (
+        <ChangeRootModal
+          project={activeProject}
+          onClose={() => setShowChangeRoot(false)}
+          onChanged={(updated) => {
+            const s = useAppStore.getState();
+            s.openFiles.forEach((f) => s.closeFile(f.path));      // they belong to the old folder
+            s.setProjects(s.projects.map((p) => (p.id === updated.id ? updated : p)));
+            s.setFileTree([]);
+            s.setGitStatus(null);
+            s.setActiveProject(updated);                          // the workspace layout reloads tree and git status for the new root
+            setShowChangeRoot(false);
+          }}
+        />
+      )}
       {/* Navigation Tabs */}
       <div className="flex border-b border-slate-800 text-xs">
         <button
@@ -147,10 +172,11 @@ export const LeftSidebar: React.FC = () => {
           <div className="space-y-0.5">
             <div className="flex items-center justify-between px-1 pb-1">
               <span className="text-[10px] uppercase font-semibold text-slate-500">Files</span>
-              <button onClick={refreshGit} disabled={refreshing} className="text-slate-500 hover:text-slate-200 p-0.5" title="Refresh file tree">
+              <button onClick={refreshGit} className="text-slate-500 hover:text-slate-200 p-0.5" title="Refresh file tree and git status">
                 <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
               </button>
             </div>
+            {refreshError && <p className="text-[11px] text-amber-400 px-1 pb-1">{refreshError}</p>}
             {renderTree(fileTree)}
           </div>
         )}
@@ -168,7 +194,7 @@ export const LeftSidebar: React.FC = () => {
             <div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-500 uppercase font-semibold text-[10px]">Changed Files</span>
-                <button onClick={refreshGit} disabled={refreshing} className="text-slate-500 hover:text-slate-200 p-0.5" title="Refresh">
+                <button onClick={refreshGit} className="text-slate-500 hover:text-slate-200 p-0.5" title="Refresh git status">
                   <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
                 </button>
               </div>

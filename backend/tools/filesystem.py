@@ -206,74 +206,200 @@ class FilesystemTools:
             "status": "applied",
         }
 
+    # ---- edit_file helpers ------------------------------------------------------------------------------------------
+    FUZZY_MIN_RATIO = 0.90      # a near-miss is applied only when it is at least this similar ...
+    FUZZY_MARGIN = 0.05         # ... and clearly better than the next best place in the file
+    FUZZY_MIN_SAME_LINES = 0.6  # ... and at least this share of its lines must be identical (a typo, not a different block)
+    MAX_FUZZY_CANDIDATES = 300
+
+    @staticmethod
+    def _detect_newline(text: str) -> str:
+        crlf = text.count("\r\n")
+        return "\r\n" if crlf and crlf >= text.count("\n") - crlf else "\n"
+
+    @staticmethod
+    def _to_newline(text: str, newline: str) -> str:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        return text.replace("\n", newline) if newline != "\n" else text
+
+    @staticmethod
+    def _indent_of(line: str) -> str:
+        return line[: len(line) - len(line.lstrip(" \t"))]
+
+    def _line_window_matches(self, source_lines: List[str], search_lines: List[str]):
+        """(exact_whitespace_normalized_starts, best_fuzzy) for a block of lines inside the file's lines.
+        best_fuzzy = (ratio, second_ratio, start_index) or None."""
+        norm_src = [re.sub(r"\s+", " ", l.strip()) for l in source_lines]
+        norm_search = [re.sub(r"\s+", " ", l.strip()) for l in search_lines]
+        width = len(norm_search)
+        if not width or width > len(norm_src):
+            return [], None
+        exact = [i for i in range(0, len(norm_src) - width + 1) if norm_src[i:i + width] == norm_search]
+        if exact:
+            return exact, None
+
+        # Fuzzy: only look at windows that share at least one meaningful line with the search block
+        anchors = {}
+        for off, line in enumerate(norm_search):
+            if len(line) >= 6:
+                anchors.setdefault(line, []).append(off)
+        starts: set = set()
+        for idx, line in enumerate(norm_src):
+            for off in anchors.get(line, ()):
+                s = idx - off
+                if 0 <= s <= len(norm_src) - width:
+                    starts.add(s)
+            if len(starts) > self.MAX_FUZZY_CANDIDATES:
+                break
+        if not starts:   # no identical line at all: compare the first line approximately
+            head = next((l for l in norm_search if len(l) >= 6), None)
+            if head:
+                for idx, line in enumerate(norm_src):
+                    if difflib.SequenceMatcher(None, head, line).quick_ratio() > 0.8 and \
+                            difflib.SequenceMatcher(None, head, line).ratio() > 0.8:
+                        s = idx - norm_search.index(head)
+                        if 0 <= s <= len(norm_src) - width:
+                            starts.add(s)
+                    if len(starts) > self.MAX_FUZZY_CANDIDATES:
+                        break
+        scored = []
+        joined_search = "\n".join(norm_search)
+        for s in sorted(starts):
+            window = norm_src[s:s + width]
+            ratio = difflib.SequenceMatcher(None, joined_search, "\n".join(window)).ratio()
+            same_lines = sum(1 for a, b in zip(window, norm_search) if a == b) / width
+            scored.append((ratio, s, same_lines))
+        if not scored:
+            return [], None
+        scored.sort(reverse=True)
+        best = scored[0]
+        second = next((r for r, s, _ in scored[1:] if abs(s - best[1]) >= width), 0.0)   # a different place, not an overlapping window
+        return [], (best[0], second, best[1], best[2])
+
+    @staticmethod
+    def _numbered_excerpt(lines: List[str], start: int, width: int, context: int = 2, cap: int = 60) -> str:
+        lo = max(0, start - context)
+        hi = min(len(lines), start + width + context)
+        if hi - lo > cap:
+            hi = lo + cap
+        return "\n".join(f"{n + 1:>5}| {lines[n].rstrip()}" for n in range(lo, hi))
+
+    def _reindent(self, replace_block: str, search_first: str, file_first: str) -> str:
+        """The block matched in a file whose indentation differs from the model's: shift the replacement the same way."""
+        s_ind, f_ind = self._indent_of(search_first), self._indent_of(file_first)
+        if s_ind == f_ind:
+            return replace_block
+        first_rep = next((l for l in replace_block.splitlines() if l.strip()), "")
+        if self._indent_of(first_rep) != s_ind:
+            return replace_block          # the model already indented the replacement differently: trust it
+        out = []
+        for line in replace_block.splitlines(keepends=True):
+            if not line.strip():
+                out.append(line)
+            elif f_ind.startswith(s_ind):
+                out.append(f_ind[len(s_ind):] + line)
+            elif s_ind.startswith(f_ind) and line.startswith(s_ind[len(f_ind):]):
+                out.append(line[len(s_ind) - len(f_ind):])
+            else:
+                out.append(line)
+        return "".join(out)
+
     def edit_file_diff(self, filepath: str, search_block: str, replace_block: str) -> Dict[str, Any]:
-        """Apply a unique exact or whitespace-tolerant block replacement atomically."""
+        """Apply a unique block replacement atomically.
+
+        Matching is tried from strict to forgiving, and a forgiving match is only used when it is unambiguous:
+          1. exact text            2. exact text after converting the model's line endings to the file's (CRLF files)
+          3. same lines ignoring indentation / spacing / blank lines at the edges
+          4. near-identical lines (>= 90 % similar, clearly better than any other place)
+        When nothing matches, the error shows the closest text in the file with line numbers so the next try can copy it.
+        """
         target = self._resolve(filepath)
         if not target.exists() or not target.is_file():
-            raise FileNotFoundError(f"File not found: {filepath}")
-        if not search_block:
-            raise ValueError("search_block must not be empty")
+            raise FileNotFoundError(f"File not found: {filepath}. To create a new file use write_file; to find the right path use find_files.")
+        if not search_block or not search_block.strip():
+            raise ValueError("search_block must not be empty. To add text to a file give a few existing lines as search_block "
+                             "and the same lines plus the new text as replace_block, or use write_file for the whole file.")
 
         with open(target, "r", encoding="utf-8", errors="replace", newline="") as f:
             content = f.read()
+        newline = self._detect_newline(content)
+        search_nl = self._to_newline(search_block, newline)
+        replace_nl = self._to_newline(replace_block, newline)
 
-        exact_count = content.count(search_block)
-        if exact_count > 1:
-            raise ValueError(
-                f"Search block matches {exact_count} locations in {filepath}. "
-                "Include more surrounding lines to identify one unique location."
-            )
-        match_start = content.find(search_block)
-        match_end = match_start + len(search_block) if match_start >= 0 else -1
-        match_mode = "exact"
-
-        if match_start < 0:
-            # Match whole lines after normalizing indentation and whitespace.
-            # Requiring a unique match avoids silently editing the wrong block.
-            source_lines = content.splitlines(keepends=True)
-            search_lines = search_block.splitlines()
-            normalized_source = self._normalized_lines("".join(source_lines))
-            normalized_search = self._normalized_lines(search_block)
-            candidates = []
-            if normalized_search and any(normalized_search):
-                width = len(normalized_search)
-                for index in range(0, len(normalized_source) - width + 1):
-                    if normalized_source[index:index + width] == normalized_search:
-                        start = sum(len(line) for line in source_lines[:index])
-                        end = start + sum(len(line) for line in source_lines[index:index + width])
-                        candidates.append((start, end))
-            if len(candidates) == 1:
-                match_start, match_end = candidates[0]
-                match_mode = "whitespace_normalized"
-                # A line-oriented match includes the final source newline; keep
-                # it when the model's search snippet omitted that terminator.
-                if not search_block.endswith(("\n", "\r")) and content[match_end:match_end + 1] in ("\n", "\r"):
-                    replace_block += content[match_end:match_end + 1]
-            elif len(candidates) > 1:
+        match_start, match_end, match_mode = -1, -1, "exact"
+        for candidate, mode in ((search_block, "exact"), (search_nl, "exact_newline_adjusted")):
+            count = content.count(candidate)
+            if count > 1:
                 raise ValueError(
-                    f"Search block matches {len(candidates)} locations in {filepath} after whitespace normalization. "
+                    f"Search block matches {count} locations in {filepath}. "
                     "Include more surrounding lines to identify one unique location."
                 )
-            else:
-                # Give the model useful diagnostics rather than encouraging it
-                # to resend the same failed edit.
-                needle = next((line.strip() for line in search_block.splitlines() if line.strip()), "")
-                nearby = []
-                if needle:
-                    for number, line in enumerate(content.splitlines(), start=1):
-                        if needle[: min(40, len(needle))] in line.strip():
-                            nearby.append(number)
-                            if len(nearby) == 5:
-                                break
-                hint = f" Similar text may be near lines {nearby}." if nearby else " Re-read the target with read_file and use exact current lines."
-                raise ValueError(f"Target block not found in {filepath}.{hint}")
+            if count == 1:
+                match_start = content.find(candidate)
+                match_end = match_start + len(candidate)
+                match_mode = mode
+                if mode == "exact_newline_adjusted":
+                    replace_block = replace_nl
+                break
+
+        if match_start < 0:
+            source_lines = content.splitlines(keepends=True)
+            search_lines = search_block.splitlines()
+            while search_lines and not search_lines[0].strip():
+                search_lines.pop(0)
+            while search_lines and not search_lines[-1].strip():
+                search_lines.pop()
+            exact_starts, fuzzy = self._line_window_matches(source_lines, search_lines) if search_lines else ([], None)
+            width = len(search_lines)
+            chosen: Optional[int] = None
+            if len(exact_starts) == 1:
+                chosen, match_mode = exact_starts[0], "whitespace_normalized"
+            elif len(exact_starts) > 1:
+                raise ValueError(
+                    f"Search block matches {len(exact_starts)} locations in {filepath} after whitespace normalization. "
+                    "Include more surrounding lines to identify one unique location."
+                )
+            elif (fuzzy and width >= 2 and fuzzy[0] >= self.FUZZY_MIN_RATIO and fuzzy[0] - fuzzy[1] >= self.FUZZY_MARGIN
+                    and fuzzy[3] >= self.FUZZY_MIN_SAME_LINES):
+                # a typo-level difference in a block where most lines are identical: safe to apply, and reported as such
+                chosen, match_mode = fuzzy[2], f"fuzzy_{int(fuzzy[0] * 100)}pct"
+
+            if chosen is None:
+                if fuzzy:
+                    where = f"lines {fuzzy[2] + 1}-{fuzzy[2] + width}"
+                    excerpt = self._numbered_excerpt(source_lines, fuzzy[2], width)
+                    detail = (f" The closest text in the file is at {where} ({int(fuzzy[0] * 100)}% similar):\n{excerpt}\n"
+                              "Copy the lines you want to change exactly from there, or use write_file for the whole file.")
+                else:
+                    needle = next((l.strip() for l in search_lines if l.strip()), "")
+                    nearby = []
+                    if needle:
+                        for number, line in enumerate(content.splitlines(), start=1):
+                            if needle[: min(40, len(needle))] in line.strip():
+                                nearby.append(number)
+                                if len(nearby) == 5:
+                                    break
+                    detail = (f" Similar text may be near lines {nearby}." if nearby
+                              else " Nothing similar was found. Re-read the target with read_file and use exact current lines.")
+                raise ValueError(f"Target block not found in {filepath}.{detail}")
+
+            start = sum(len(l) for l in source_lines[:chosen])
+            end = start + sum(len(l) for l in source_lines[chosen:chosen + width])
+            file_first = next((l for l in source_lines[chosen:chosen + width] if l.strip()), "")
+            search_first = next((l for l in search_lines if l.strip()), "")
+            replace_block = self._reindent(replace_nl, search_first, file_first)
+            match_start, match_end = start, end
+            # a line-oriented match includes the final source newline; keep it when the model's snippet left it out
+            if not search_block.rstrip(" \t").endswith(("\n", "\r")) and content[match_start:match_end].endswith(("\n", "\r")) \
+                    and not replace_block.endswith(("\n", "\r")):
+                replace_block += newline
 
         new_content = content[:match_start] + replace_block + content[match_end:]
         if new_content == content:
             return {"path": str(target.relative_to(self.workspace_path)), "diff": "", "status": "unchanged", "match_mode": match_mode}
 
-        # Refuse to introduce a syntax error into a Python file that was valid
-        # before the edit. Existing broken files remain editable for repair work.
+        # Refuse to introduce a syntax error into a Python file that was valid before the edit. Existing broken files
+        # remain editable for repair work.
         if target.suffix.lower() == ".py":
             try:
                 ast.parse(content, filename=str(target))
@@ -284,9 +410,13 @@ class FilesystemTools:
                 try:
                     ast.parse(new_content, filename=str(target))
                 except SyntaxError as exc:
+                    bad = new_content.splitlines()
+                    excerpt = self._numbered_excerpt(bad, max(0, (exc.lineno or 1) - 1), 1, context=2, cap=8) if bad else ""
                     raise ValueError(
                         f"Edit rejected: it would make {filepath} invalid Python "
-                        f"(line {exc.lineno}, {exc.msg}). Correct the replacement and retry."
+                        f"(line {exc.lineno}, {exc.msg}). The file was NOT changed. Result around the problem:\n{excerpt}\n"
+                        "Correct the replacement (balanced brackets/quotes, complete statements) and retry; if the change needs "
+                        "several coordinated edits, use write_file with the whole new file."
                     ) from exc
 
         diff = "".join(difflib.unified_diff(

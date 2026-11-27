@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, StreamingResponse
 from backend.database.models import init_db
 from backend.api.routes import router as api_router
+from backend.api.bundle import router as bundle_router
 from backend.api.sse import sse_manager
 from backend.config.settings import settings
 
@@ -66,6 +67,7 @@ app.add_middleware(
 
 # Include REST routes
 app.include_router(api_router)
+app.include_router(bundle_router)
 
 # SSE endpoint
 @app.get("/events/{session_id}")

@@ -15,6 +15,13 @@ class ProjectImportRequest(BaseModel):
     path: str
     name: Optional[str] = None
 
+class ProjectUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    path: Optional[str] = None               # new root directory (absolute)
+    create_if_missing: bool = False          # create the folder when it does not exist yet
+
+
 class WorkspaceDirUpdateRequest(BaseModel):
     new_path: str
     migrate_files: bool = False
@@ -36,6 +43,8 @@ class ProviderAccountCreateRequest(BaseModel):
     default_model: Optional[str] = None
     priority_order: Optional[int] = 0
     enabled: bool = True
+    # Optional manual pacing (seconds between calls). Leave empty to let the app learn it.
+    rate_limit_delay_seconds: Optional[float] = None
 
 class ProviderAccountUpdateRequest(BaseModel):
     label: Optional[str] = None
@@ -44,7 +53,13 @@ class ProviderAccountUpdateRequest(BaseModel):
     default_model: Optional[str] = None
     priority_order: Optional[int] = None
     enabled: Optional[bool] = None
-    rate_limit_delay_seconds: Optional[float] = None
+    # Seconds between two calls on this key. A number switches the key to MANUAL pacing; the app stops learning for it.
+    rate_limit_delay_seconds: Optional[float] = None
+    # False = back to automatic (learned) pacing; True = keep/enable manual pacing. When switching back to automatic,
+    # rate_limit_delay_seconds (if given) is the value the learning restarts from.
+    rate_limit_delay_manual: Optional[bool] = None
+
+
 class FallbackQueueReorderRequest(BaseModel):
     account_ids: List[str]
 
@@ -64,6 +79,7 @@ class SessionCreateRequest(BaseModel):
     approval_mode: Optional[str] = "Supervised"
     mode: Optional[str] = "standard"            # "standard" | "reverse_engineering"
     unlimited_steps: Optional[bool] = None      # None = default (on for reverse_engineering, off otherwise)
+    step_limit: Optional[int] = None            # custom number of steps; None / 0 = the default from Settings (else 60)
 
 class SessionUpdateRequest(BaseModel):
     title: Optional[str] = None
@@ -72,6 +88,12 @@ class SessionUpdateRequest(BaseModel):
     approval_mode: Optional[str] = None
     mode: Optional[str] = None
     unlimited_steps: Optional[bool] = None
+    step_limit: Optional[int] = None            # omitted = unchanged; 0 = back to the default; 1..10000 = custom limit
+
+
+class StepLimitSettingRequest(BaseModel):
+    default_step_limit: Optional[int] = None    # None / 0 = no custom default (built-in 60, auto-extended)
+
 
 class ImageIn(BaseModel):
     mime: str
