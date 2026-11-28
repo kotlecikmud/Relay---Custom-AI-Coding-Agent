@@ -1,4 +1,0 @@
-# Optional: Ghidra integration (Settings -> Ghidra). Needs a Ghidra install and a full JDK 21+ (not just a JRE).
-# Use the PyGhidra that matches your Ghidra:  Ghidra 12.x -> pyghidra 3.x ,  Ghidra 11.x -> pyghidra 2.x
-# (the matching package is also shipped inside Ghidra: <ghidra>/Ghidra/Features/PyGhidra/pypkg)
-pyghidra>=3.0

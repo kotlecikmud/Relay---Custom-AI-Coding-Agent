@@ -1,0 +1,14 @@
+{
+  "programs": {
+    "AFWM.DLL": {
+      "source": "E:\\fuji_sp3000_alanisysys\\FUJI_ANALIZA\\AsCom\\AFWM.DLL"
+    },
+    "CompFDIA.exe": {
+      "source": "E:\\fuji_sp3000_alanisysys\\FUJI_ANALIZA\\AsCom\\CompFDIA.exe"
+    },
+    "CarrierMnt.exe": {
+      "source": "E:\\fuji_sp3000_alanisysys\\FUJI_ANALIZA\\BIN\\CarrierMnt.exe"
+    }
+  },
+  "current": "CarrierMnt.exe"
+}

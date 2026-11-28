@@ -53,15 +53,6 @@ exit /b 1
 )
 
 echo.
-echo Installing Ghirda requirements...
-"%VENV_PYTHON%" -m pip install -r requirements-ghidra.txt
-if errorlevel 1 (
-echo ERROR: Failed to install Ghidra requirements!
-pause
-exit /b 1
-)
-
-echo.
 echo ==============================
 if "%GIT_FAILED%"=="1" (
 echo   Requirements updated, but git pull failed.
