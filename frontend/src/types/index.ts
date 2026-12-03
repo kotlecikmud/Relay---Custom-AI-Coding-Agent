@@ -19,8 +19,8 @@ export interface Session {
   provider: string;
   model: string;
   approval_mode: 'Supervised' | 'Autonomous' | 'Custom';
-  /** 'standard' | 'reverse_engineering' (documentation -> reviewed plan -> Ghidra research -> Python design) */
-  mode?: 'standard' | 'reverse_engineering';
+  /** 'standard' | 'advanced' (dropped documents -> reviewed plan -> project framework / source + binary analysis) */
+  mode?: 'standard' | 'advanced';
   /** true = no step limit at all */
   unlimited_steps?: boolean;
   /** custom number of steps; null/absent = the default from Settings, else 60 (auto-extended to 120 while progressing) */
@@ -37,7 +37,7 @@ export interface PlanStep {
   note?: string;
 }
 
-/** A reverse-engineering plan: first proposed for review, then tracked while the agent works through it. */
+/** An Advanced-mode plan: first proposed for review, then tracked while the agent works through it. */
 export interface PlanReview {
   task_id?: string;
   steps: PlanStep[];
@@ -62,6 +62,16 @@ export interface ImageAttachment {
   name?: string;
 }
 
+/** A TXT / MD / PDF dropped onto the chat. `data` is only set while it is being sent; stored messages carry name and size. */
+export interface DocumentAttachment {
+  name: string;
+  mime?: string;
+  data?: string;      // base64
+  kind?: 'txt' | 'md' | 'pdf';
+  chars?: number;
+  pages?: number;
+}
+
 export interface Message {
   id: string;
   session_id: string;
@@ -70,6 +80,7 @@ export interface Message {
   tool_call_id?: string;
   tool_calls?: ToolCall[];
   images?: ImageAttachment[] | null;
+  documents?: DocumentAttachment[] | null;
   created_at: string;
 }
 

@@ -175,30 +175,51 @@ class FallbackQueueManager:
         self._store_pacer_state(acc, record_success(state, delay_used))
         db.commit()
 
-    def set_manual_delay(self, db: Session, account_id: str, seconds: float):
-        acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
-        if acc:
-            acc.rate_limit_delay_seconds = max(0.0, min(MAX_DELAY, float(seconds)))
-            acc.rate_limit_delay_manual = True
-            acc.rate_limit_delay_updated_at = get_utc_now()
-            db.commit()
+    def apply_delay_setting(self, db: Session, account_id: str, seconds: Optional[float] = None,
+                            manual: Optional[bool] = None) -> None:
+        """
+        THE one pacing setting of a key: a delay in seconds plus a switch (learn it automatically / keep it fixed).
 
-    def set_auto_delay(self, db: Session, account_id: str, start_seconds: Optional[float] = None):
-        """Back to learning. With `start_seconds` the learned history is restarted from that value; otherwise it is kept."""
+        * a value in AUTOMATIC mode overrides what is in use right now and drops every learned sample, so the learning
+          restarts from exactly that value;
+        * a value in MANUAL mode is simply the fixed delay;
+        * switching to AUTOMATIC starts learning from the value that is currently saved (or the value sent along);
+        * switching to MANUAL freezes the delay that is in use right now (or the value sent along).
+        The mode only changes when `manual` is given; a bare value keeps the current mode.
+        """
         acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
         if not acc:
             return
-        acc.rate_limit_delay_manual = False
-        if start_seconds is not None:
-            start = max(0.0, min(MAX_DELAY, float(start_seconds)))
+        was_manual = bool(acc.rate_limit_delay_manual)
+        target_manual = was_manual if manual is None else bool(manual)
+        if seconds is not None:
+            value = max(0.0, min(MAX_DELAY, float(seconds)))
+        elif target_manual and not was_manual:
+            value = max(0.0, min(MAX_DELAY, self.current_delay(acc)))      # freeze what is being used now
+        else:
+            value = max(0.0, min(MAX_DELAY, float(acc.rate_limit_delay_seconds if acc.rate_limit_delay_seconds is not None else DEFAULT_DELAY)))
+        acc.rate_limit_delay_manual = target_manual
+        acc.rate_limit_delay_seconds = value
+        if target_manual:
             acc.rate_limit_samples = []
-            acc.rate_limit_probe_seconds = start
+            acc.rate_limit_probe_seconds = None
             acc.rate_limit_ok_streak = 0
-            acc.rate_limit_delay_seconds = start
+        elif seconds is not None or was_manual:
+            # automatic: (re)start learning from the saved value; old samples would pull the median away from it
+            acc.rate_limit_samples = []
+            acc.rate_limit_probe_seconds = value
+            acc.rate_limit_ok_streak = 0
         elif acc.rate_limit_probe_seconds is None:
-            acc.rate_limit_probe_seconds = float(acc.rate_limit_delay_seconds or DEFAULT_DELAY)
+            acc.rate_limit_probe_seconds = value
         acc.rate_limit_delay_updated_at = get_utc_now()
         db.commit()
+
+    # kept as thin wrappers so older callers keep working
+    def set_manual_delay(self, db: Session, account_id: str, seconds: float):
+        self.apply_delay_setting(db, account_id, seconds, True)
+
+    def set_auto_delay(self, db: Session, account_id: str, start_seconds: Optional[float] = None):
+        self.apply_delay_setting(db, account_id, start_seconds, False)
 
     async def enforce_delay(self, db: Session, account_id: str) -> float:
         """Wait until the key's delay since its previous call has passed. Returns the delay that was applied

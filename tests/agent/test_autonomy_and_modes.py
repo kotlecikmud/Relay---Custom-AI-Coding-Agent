@@ -1,4 +1,4 @@
-"""Agent loop: no more 'as an AI I cannot edit files', the step-limit toggle, and reverse-engineering mode."""
+"""Agent loop: no more 'as an AI I cannot edit files', the step-limit toggle, and Advanced mode."""
 import asyncio
 import json
 
@@ -38,14 +38,14 @@ def make_router(script, provider="ollama", seen=None):
     return FakeRouter
 
 
-def setup_task(factory, tmp_path, prompt, **session_kw):
+def setup_task(factory, tmp_path, prompt, documents=None, **session_kw):
     db = factory()
     project = Project(name="P", path=str(tmp_path), project_type="local")
     db.add(project); db.commit()
     kw = dict(provider="ollama", approval_mode="Autonomous"); kw.update(session_kw)
     session = Session(project_id=project.id, **kw)
     db.add(session); db.commit()
-    db.add(Message(session_id=session.id, role="user", content=prompt)); db.commit()
+    db.add(Message(session_id=session.id, role="user", content=prompt, documents=documents)); db.commit()
     task = Task(session_id=session.id, prompt=prompt, status="Created", max_iterations=session_kw.pop("max_iter", 60))
     db.add(task); db.commit()
     ids = (task.id, session.id, project.id)
@@ -134,9 +134,10 @@ def enable_ghidra(factory):
 
 async def test_re_mode_autonomous_plans_then_works_the_plan(isolated_db, tmp_path, monkeypatch):
     enable_ghidra(isolated_db)
-    (tmp_path / "docs").mkdir(); (tmp_path / "docs" / "scanner.md").write_text("# Scanner\nUses bus X, command 0x10 = scan.\n")
-    task_id, sid, pid = setup_task(isolated_db, tmp_path, "Read docs/scanner.md and find out how the DLLs control the scanner",
-                                   mode="reverse_engineering", unlimited_steps=True)
+    doc = {"name": "scanner.md", "kind": "md", "text": "# Scanner\nUses bus X, command 0x10 = scan.\n", "chars": 40}
+    (tmp_path / "README.md").write_text("# Repo readme that must NOT be read")
+    task_id, sid, pid = setup_task(isolated_db, tmp_path, "Find out how the DLLs control the scanner", documents=[doc],
+                                   mode="advanced", unlimited_steps=True)
     seen = []
     script = {"planner": [(PLAN, [])], "agent": [
         ("", [call("update_plan_step", 1, step_number=1, status="completed", note="3 dlls imported")]),
@@ -148,24 +149,26 @@ async def test_re_mode_autonomous_plans_then_works_the_plan(isolated_db, tmp_pat
     assert task_of(isolated_db, task_id).status == "Completed"
     planner_calls = [m for is_planner, m in seen if is_planner]
     assert len(planner_calls) == 1 and "command 0x10 = scan" in planner_calls[0][1].content      # whole doc in ONE request
+    assert "must NOT be read" not in planner_calls[0][1].content                                  # the repository is not searched
     db = isolated_db()
     s = db.query(Session).get(sid)
     assert s.re_state["plan_approved"] and [p["status"] for p in s.re_state["plan"]] == ["completed", "pending"]
     assert "bus" in s.re_state["digest"]
     assert db.query(ProjectMemory).filter(ProjectMemory.key == "scan_cmd").count() == 1
-    plan_msgs = [m.content for m in db.query(Message).filter(Message.role == "assistant") if "Reverse-engineering plan" in (m.content or "")]
+    plan_msgs = [m.content for m in db.query(Message).filter(Message.role == "assistant") if "Advanced plan" in (m.content or "")]
     assert len(plan_msgs) == 1
     db.close()
     agent_system = [m for is_planner, m in seen if not is_planner][0][0].content
     assert "Approved plan" in agent_system and "Import binaries" in agent_system and "Documentation digest" in agent_system
+    assert "scanner.md" in agent_system and "read_document" in agent_system
 
 
 async def test_re_mode_big_documentation_is_read_in_chunks(isolated_db, tmp_path, monkeypatch):
     enable_ghidra(isolated_db)
     monkeypatch.setattr(settings, "ollama_num_ctx", 4096)              # budget ~5.5k chars
     big = "".join(f"## Section {i}\n" + ("The scanner frame has field {} ... ".format(i) * 60) + "\n\n" for i in range(12))
-    (tmp_path / "arch.md").write_text(big)
-    task_id, *_ = setup_task(isolated_db, tmp_path, "Use arch.md to reverse the DLLs", mode="reverse_engineering", unlimited_steps=True)
+    task_id, *_ = setup_task(isolated_db, tmp_path, "Use arch.md to reverse the DLLs", documents=[{"name": "arch.md", "kind": "md", "text": big}],
+                             mode="advanced", unlimited_steps=True)
     seen = []
     n_chunks = 0
     script = {"planner": [("- notes\n", [])] * 40, "agent": [("done", [])]}
@@ -189,8 +192,7 @@ async def test_re_mode_big_documentation_is_read_in_chunks(isolated_db, tmp_path
 
 async def test_re_mode_supervised_waits_for_review_and_applies_comments_and_edits(isolated_db, tmp_path, monkeypatch):
     enable_ghidra(isolated_db)
-    (tmp_path / "d.md").write_text("# Doc\nsmall\n")
-    task_id, sid, _ = setup_task(isolated_db, tmp_path, "Use d.md to study the binaries", mode="reverse_engineering",
+    task_id, sid, _ = setup_task(isolated_db, tmp_path, "Use d.md to study the binaries", documents=[{"name": "d.md", "kind": "md", "text": "# Doc\nsmall\n"}], mode="advanced",
                                  approval_mode="Supervised", unlimited_steps=True)
     revised = "## Plan\n1. **Import** - ghidra_import\n2. **Look at firewire layer** - xrefs\n3. **Design** - python\n"
     script = {"planner": [(PLAN, []), (revised, [])], "agent": [("Finished.", [])]}
@@ -224,7 +226,7 @@ async def test_re_mode_supervised_waits_for_review_and_applies_comments_and_edit
 
 async def test_re_mode_supervised_cancel_at_review(isolated_db, tmp_path, monkeypatch):
     enable_ghidra(isolated_db)
-    task_id, *_ = setup_task(isolated_db, tmp_path, "Study the binaries", mode="reverse_engineering", approval_mode="Supervised")
+    task_id, *_ = setup_task(isolated_db, tmp_path, "Study the binaries", mode="advanced", approval_mode="Supervised")
     monkeypatch.setattr(loop_module, "SessionLocal", isolated_db)
     monkeypatch.setattr(loop_module, "ProviderRouter", make_router({"planner": [(PLAN, [])], "agent": []}))
     agent = AgentLoop(task_id)
@@ -238,10 +240,24 @@ async def test_re_mode_supervised_cancel_at_review(isolated_db, tmp_path, monkey
     assert task_of(isolated_db, task_id).status == "Cancelled"
 
 
-async def test_re_mode_requires_ghidra(isolated_db, tmp_path, monkeypatch):
-    monkeypatch.delenv("GHIDRA_INSTALL_DIR", raising=False)          # an install configured via the environment would enable Ghidra
-    monkeypatch.setattr(settings, "ghidra_install_dir", "")
-    task_id, *_ = setup_task(isolated_db, tmp_path, "Study the binaries", mode="reverse_engineering")
-    await run(isolated_db, monkeypatch, make_router({"planner": [], "agent": []}), task_id)
-    t = task_of(isolated_db, task_id)
-    assert t.status == "Failed" and "Settings -> Ghidra" in t.error_message
+async def test_advanced_mode_works_without_ghidra_and_reads_documents_through_the_tool(isolated_db, tmp_path, monkeypatch):
+    """Advanced mode is a project framework: no Ghidra needed, and the agent can read the dropped document on demand."""
+    doc = {"name": "spec.pdf", "kind": "pdf", "text": "[page 1]\nThe API exposes GET /items.", "chars": 33, "pages": 1}
+    task_id, sid, _ = setup_task(isolated_db, tmp_path, "Build the service described in the spec", documents=[doc], mode="advanced", unlimited_steps=True)
+    script = {"planner": [(PLAN, [])], "agent": [
+        ("", [ToolCallRequest(id="c1", name="read_document", arguments={"name": "spec.pdf"})]),
+        ("Read it; step done.", []),
+    ]}
+    await run(isolated_db, monkeypatch, make_router(script), task_id)
+    assert task_of(isolated_db, task_id).status == "Completed"
+    db = isolated_db()
+    tool_out = [t.output for t in db.query(ToolExecution) if t.tool_name == "read_document"]
+    db.close()
+    assert tool_out and "GET /items" in tool_out[0]
+
+
+async def test_legacy_reverse_engineering_mode_value_still_runs_as_advanced(isolated_db, tmp_path, monkeypatch):
+    doc = {"name": "d.txt", "kind": "txt", "text": "hello"}
+    task_id, *_ = setup_task(isolated_db, tmp_path, "go", documents=[doc], mode="reverse_engineering", unlimited_steps=True)
+    await run(isolated_db, monkeypatch, make_router({"planner": [(PLAN, [])], "agent": [("ok", [])]}), task_id)
+    assert task_of(isolated_db, task_id).status == "Completed"

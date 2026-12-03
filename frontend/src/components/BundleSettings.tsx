@@ -1,11 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Download, Loader2, Upload } from 'lucide-react';
-import { api } from '../services/api';
+import { api, BUNDLE_SECTIONS, type BundleSection } from '../services/api';
 import { useAppStore } from '../stores/useAppStore';
 import type { Project } from '../types';
 
 const inputCls = 'w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500';
 const cardCls = 'rounded-2xl border border-slate-800 bg-slate-950 p-5 space-y-4';
+
+const SECTION_META: Record<BundleSection, { label: string; hint: string }> = {
+  settings: { label: 'Settings', hint: 'Agent prompt and rules, command permissions, default step limit, workspaces folder.' },
+  ghidra_config: { label: 'Ghidra configuration', hint: 'Install folder, JDK, Python, heap size, projects folder.' },
+  rea_config: { label: 'REA configuration', hint: 'Launcher, arguments, call timeout.' },
+  local_ai_setup: { label: 'Local AI setup', hint: 'Runtime, server URLs, chosen model and the local (Ollama / LM Studio / vLLM) provider entries.' },
+  api_keys: { label: 'API keys', hint: 'Hosted-provider keys with their rate-limit delay. Encrypted inside the zip with the passphrase below.' },
+  projects: { label: 'Projects', hint: 'Project list and memories. Source files only if you tick the option below.' },
+  chats: { label: 'Chats', hint: 'All messages, including attached images and dropped documents.' },
+  sessions: { label: 'Sessions', hint: 'Provider / model / mode, step limits, Advanced-mode plans, tasks, tool history, usage.' },
+  ghidra_cache: { label: 'Ghidra cache', hint: 'Analysed Ghidra projects, so nothing has to be analysed again. Can be large; tied to the Ghidra version.' },
+};
+const PROJECT_SECTIONS: BundleSection[] = ['projects', 'chats', 'sessions', 'ghidra_cache'];
+const SETTING_SECTIONS: BundleSection[] = ['settings', 'ghidra_config', 'rea_config', 'local_ai_setup'];
+const mb = (n: number) => `${(n / 1024 / 1024).toFixed(n > 10 * 1024 * 1024 ? 0 : 1)} MB`;
 
 const Check: React.FC<{ checked: boolean; onChange: (v: boolean) => void; label: React.ReactNode; hint?: string; disabled?: boolean }> = ({
   checked, onChange, label, hint, disabled,
@@ -23,9 +38,8 @@ type Msg = { ok: boolean; text: string } | null;
 
 const ExportCard: React.FC = () => {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [keys, setKeys] = useState(true);
-  const [settings, setSettings] = useState(true);
-  const [withProjects, setWithProjects] = useState(true);
+  const [overview, setOverview] = useState<any | null>(null);
+  const [chosen, setChosen] = useState<Set<BundleSection>>(new Set(BUNDLE_SECTIONS.filter((x) => x !== 'ghidra_cache')));
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [files, setFiles] = useState(false);
   const [git, setGit] = useState(false);
@@ -39,10 +53,26 @@ const ExportCard: React.FC = () => {
       setProjects(list || []);
       setSelected(new Set((list || []).map((p) => p.id)));
     }).catch(() => {});
+    api.getBundleOverview().then(setOverview).catch(() => {});
   }, []);
 
-  const needPass = keys;
-  const passOk = !needPass || (pass.length >= 8 && pass === pass2);
+  const toggle = (id: BundleSection, v: boolean) => setChosen((c) => { const n = new Set(c); if (v) n.add(id); else n.delete(id); return n; });
+  const has = (id: BundleSection) => chosen.has(id);
+  const withProjects = PROJECT_SECTIONS.some(has);
+  const needPass = has('api_keys') || has('local_ai_setup');
+  const passRequired = has('api_keys');
+  const passOk = !needPass || (pass === pass2 && (pass.length >= 8 || (!passRequired && pass.length === 0)));
+  const count = (id: BundleSection): string => {
+    const c = overview?.counts;
+    if (!c) return '';
+    if (id === 'api_keys') return ` (${c.api_keys})`;
+    if (id === 'local_ai_setup') return ` (${c.local_ai_setup} settings, ${c.local_ai_accounts} provider entries)`;
+    if (id === 'projects') return ` (${c.projects})`;
+    if (id === 'chats') return ` (${(overview.projects || []).reduce((n: number, p: any) => n + p.messages, 0)} messages)`;
+    if (id === 'sessions') return ` (${(overview.projects || []).reduce((n: number, p: any) => n + p.sessions, 0)})`;
+    if (id === 'ghidra_cache') return ` (${mb((overview.projects || []).filter((p: any) => selected.has(p.id)).reduce((n: number, p: any) => n + p.ghidra_cache_bytes, 0))})`;
+    return ` (${c[id] ?? 0} values)`;
+  };
 
   const doExport = async () => {
     setBusy(true);
@@ -50,13 +80,11 @@ const ExportCard: React.FC = () => {
     try {
       const allSelected = selected.size === projects.length;
       const { blob, filename } = await api.exportBundle({
-        passphrase: needPass ? pass : undefined,
-        include_keys: keys,
-        include_settings: settings,
-        include_projects: withProjects,
+        passphrase: needPass && pass ? pass : undefined,
+        sections: BUNDLE_SECTIONS.filter(has),
         project_ids: withProjects && !allSelected ? Array.from(selected) : null,
-        include_files: withProjects && files,
-        include_git: withProjects && files && git,
+        include_files: has('projects') && files,
+        include_git: has('projects') && files && git,
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -78,37 +106,47 @@ const ExportCard: React.FC = () => {
     <div className={cardCls}>
       <div>
         <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2"><Download className="w-4 h-4 text-indigo-400" /> Export a bundle</h3>
-        <p className="text-xs text-slate-500 mt-1">One .zip with everything needed to set up another workstation: import it there and nothing has to be typed in again.</p>
+        <p className="text-xs text-slate-500 mt-1">One .zip with everything configurable, each part optional: import it on another workstation and nothing has to be typed in again.</p>
       </div>
 
       <div className="space-y-3">
-        <Check checked={keys} onChange={setKeys} label="API keys and rate-limit settings" hint="Keys are encrypted inside the zip with the passphrase below." />
-        <Check checked={settings} onChange={setSettings} label="Settings" hint="Agent prompt and rules, Ghidra / REA configuration, command permissions." />
-        <Check checked={withProjects} onChange={setWithProjects} label="Projects" hint="Project list, chats, tasks and memories. Source files only if you tick the option below." />
-        {withProjects && (
-          <div className="ml-6 space-y-3">
-            {projects.length > 0 && (
-              <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-800 p-2 space-y-1">
-                {projects.map((p) => (
-                  <Check
-                    key={p.id}
-                    checked={selected.has(p.id)}
-                    onChange={(v) => setSelected((s) => { const n = new Set(s); if (v) n.add(p.id); else n.delete(p.id); return n; })}
-                    label={<span>{p.name} <span className="text-slate-600 font-mono text-[11px]">{p.path}</span></span>}
-                  />
-                ))}
+        {BUNDLE_SECTIONS.map((id) => (
+          <React.Fragment key={id}>
+            <Check checked={has(id)} onChange={(v) => toggle(id, v)} label={`${SECTION_META[id].label}${count(id)}`} hint={SECTION_META[id].hint} />
+            {id === 'projects' && has('projects') && (
+              <div className="ml-6 space-y-3">
+                <Check checked={files} onChange={setFiles} label="Include project files" hint="Working tree without node_modules, venvs and build folders (files over 50 MB are skipped). Can make the zip large. May contain .env files." />
+                {files && <Check checked={git} onChange={setGit} label="Include .git history" />}
               </div>
             )}
-            <Check checked={files} onChange={setFiles} label="Include project files" hint="Working tree without node_modules, venvs and build folders (files over 50 MB are skipped). Can make the zip large. May contain .env files." />
-            {files && <Check checked={git} onChange={setGit} label="Include .git history" />}
+          </React.Fragment>
+        ))}
+        {withProjects && projects.length > 0 && (
+          <div>
+            <p className="text-[11px] text-slate-500 mb-1">Projects included (chats, sessions and the Ghidra cache belong to a project, so it is included automatically):</p>
+            <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-800 p-2 space-y-1">
+              {projects.map((p) => (
+                <Check
+                  key={p.id}
+                  checked={selected.has(p.id)}
+                  onChange={(v) => setSelected((s2) => { const n = new Set(s2); if (v) n.add(p.id); else n.delete(p.id); return n; })}
+                  label={<span>{p.name} <span className="text-slate-600 font-mono text-[11px]">{p.path}</span></span>}
+                />
+              ))}
+            </div>
           </div>
         )}
+        <div className="flex gap-3 text-[11px]">
+          <button type="button" className="text-indigo-300 hover:underline" onClick={() => setChosen(new Set(BUNDLE_SECTIONS))}>Select all</button>
+          <button type="button" className="text-indigo-300 hover:underline" onClick={() => setChosen(new Set(SETTING_SECTIONS))}>Settings only</button>
+          <button type="button" className="text-slate-400 hover:underline" onClick={() => setChosen(new Set())}>None</button>
+        </div>
       </div>
 
       {needPass && (
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs text-slate-300 mb-1">Passphrase for the keys <span className="text-slate-500">(min. 8 characters)</span></label>
+            <label className="block text-xs text-slate-300 mb-1">Passphrase for the keys <span className="text-slate-500">({passRequired ? 'min. 8 characters' : 'only needed if a local entry has a key'})</span></label>
             <input type="password" className={inputCls} value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="new-password" />
           </div>
           <div>
@@ -122,7 +160,7 @@ const ExportCard: React.FC = () => {
       <div className="flex items-center gap-3">
         <button
           onClick={doExport}
-          disabled={busy || !passOk || (!keys && !settings && !withProjects) || (withProjects && !keys && !settings && selected.size === 0)}
+          disabled={busy || !passOk || chosen.size === 0 || (withProjects && selected.size === 0 && !SETTING_SECTIONS.concat(['api_keys']).some(has))}
           className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
         >
           {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} {busy ? 'Building zip…' : 'Export bundle'}
@@ -135,6 +173,7 @@ const ExportCard: React.FC = () => {
 
 interface Inspected {
   created_at?: string;
+  sections: Record<BundleSection, { included?: boolean; count?: number; accounts?: number }>;
   keys: { included: boolean; count: number; needs_passphrase: boolean };
   settings: { included?: boolean; count?: number };
   projects: { index: number; name: string; project_type: string; original_path: string; remote_url?: string; sessions: number; has_files: boolean; file_count: number }[];
@@ -147,9 +186,7 @@ const ImportCard: React.FC = () => {
   const [file, setFile] = useState<File | null>(null);
   const [info, setInfo] = useState<Inspected | null>(null);
   const [pass, setPass] = useState('');
-  const [keys, setKeys] = useState(true);
-  const [settings, setSettings] = useState(true);
-  const [withProjects, setWithProjects] = useState(true);
+  const [chosen, setChosen] = useState<Set<BundleSection>>(new Set());
   const [paths, setPaths] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [roots, setRoots] = useState<Record<number, string>>({});
@@ -163,6 +200,7 @@ const ImportCard: React.FC = () => {
     try {
       const res: Inspected = await api.inspectBundle(f, passphrase);
       setInfo(res);
+      setChosen((cur) => (cur.size ? cur : new Set(BUNDLE_SECTIONS.filter((id) => res.sections?.[id]?.included))));
       setSelected((cur) => (cur.size ? cur : new Set(res.projects.map((p) => p.index))));
       if (passphrase && res.keys.needs_passphrase && res.passphrase_ok === false) setMsg({ ok: false, text: 'Wrong passphrase.' });
     } catch (e: any) {
@@ -178,12 +216,16 @@ const ImportCard: React.FC = () => {
     setInfo(null);
     setResult(null);
     setSelected(new Set());
+    setChosen(new Set());
     setRoots({});
     if (f) inspect(f, '');
   };
 
-  const needPass = !!info && keys && info.keys.included && info.keys.needs_passphrase;
-  const canImport = !!file && !!info && busy === '' && (!needPass || pass.length > 0) && (keys || settings || withProjects);
+  const has = (id: BundleSection) => chosen.has(id);
+  const avail = (id: BundleSection) => !!info?.sections?.[id]?.included;
+  const withProjects = PROJECT_SECTIONS.some((id) => has(id) && avail(id));
+  const needPass = !!info && (has('api_keys') || has('local_ai_setup')) && info.keys.included && info.keys.needs_passphrase;
+  const canImport = !!file && !!info && busy === '' && (!needPass || pass.length > 0) && BUNDLE_SECTIONS.some((id) => has(id) && avail(id));
 
   const doImport = async () => {
     if (!file || !info) return;
@@ -194,9 +236,7 @@ const ImportCard: React.FC = () => {
       Object.entries(roots).forEach(([k, v]) => { if (v.trim()) cleanRoots[Number(k)] = v.trim(); });
       const res = await api.importBundle(file, {
         passphrase: pass,
-        import_keys: keys && info.keys.included,
-        import_settings: settings && !!info.settings.included,
-        import_projects: withProjects && info.projects.length > 0,
+        sections: BUNDLE_SECTIONS.filter((id) => has(id) && avail(id)),
         apply_machine_paths: paths,
         project_indexes: selected.size === info.projects.length ? null : Array.from(selected),
         project_paths: cleanRoots,
@@ -215,7 +255,7 @@ const ImportCard: React.FC = () => {
     <div className={cardCls}>
       <div>
         <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2"><Upload className="w-4 h-4 text-indigo-400" /> Import a bundle</h3>
-        <p className="text-xs text-slate-500 mt-1">Adds keys, settings and projects from a bundle exported on another workstation. Existing keys and projects are kept; duplicates are skipped.</p>
+        <p className="text-xs text-slate-500 mt-1">Adds the parts you choose (settings, API keys, chats, sessions, Ghidra cache, ...) from a bundle exported on another workstation. Existing keys and projects are kept; duplicates are skipped.</p>
       </div>
 
       <div className="flex items-center gap-3">
@@ -233,15 +273,24 @@ const ImportCard: React.FC = () => {
           )}
 
           <div className="space-y-3">
-            <Check checked={keys && info.keys.included} disabled={!info.keys.included} onChange={setKeys}
-              label={`API keys (${info.keys.count})`} hint={info.keys.included ? undefined : 'This bundle contains no keys.'} />
-            <Check checked={settings && !!info.settings.included} disabled={!info.settings.included} onChange={setSettings}
-              label={`Settings (${info.settings.count ?? 0})`} hint={info.settings.included ? undefined : 'This bundle contains no settings.'} />
-            {info.settings.included && settings && (
-              <div className="ml-6"><Check checked={paths} onChange={setPaths} label="Also apply folder paths of the other machine" hint="Workspaces folder, Ghidra install paths. Leave off unless both machines use the same folders." /></div>
-            )}
-            <Check checked={withProjects && info.projects.length > 0} disabled={info.projects.length === 0} onChange={setWithProjects}
-              label={`Projects (${info.projects.length})`} hint={info.projects.length ? undefined : 'This bundle contains no projects.'} />
+            {BUNDLE_SECTIONS.map((id) => {
+              const sec = info.sections?.[id];
+              const n = sec?.count ?? 0;
+              return (
+                <React.Fragment key={id}>
+                  <Check
+                    checked={has(id) && avail(id)}
+                    disabled={!avail(id)}
+                    onChange={(v) => setChosen((c) => { const nx = new Set(c); if (v) nx.add(id); else nx.delete(id); return nx; })}
+                    label={`${SECTION_META[id].label}${avail(id) ? ` (${n}${sec?.accounts ? ` + ${sec.accounts} provider entries` : ''})` : ''}`}
+                    hint={avail(id) ? undefined : 'Not in this bundle.'}
+                  />
+                  {id === 'settings' && SETTING_SECTIONS.some((x) => has(x) && avail(x)) && (
+                    <div className="ml-6"><Check checked={paths} onChange={setPaths} label="Also apply folder paths of the other machine" hint="Workspaces folder, Ghidra install / JDK / projects folders. Leave off unless both machines use the same folders." /></div>
+                  )}
+                </React.Fragment>
+              );
+            })}
           </div>
 
           {withProjects && info.projects.length > 0 && (
@@ -291,11 +340,12 @@ const ImportCard: React.FC = () => {
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs space-y-1.5 text-slate-200">
           <p className="font-semibold text-emerald-300 flex items-center gap-1"><CheckCircle2 className="w-4 h-4" /> Import finished</p>
           {result.accounts && <p>API keys: {result.accounts.added} added ({result.accounts.with_key} with a key), {result.accounts.already_present} already present. Use "Test" on a key to check it.</p>}
+          {result.sections && <p className="text-slate-400">Imported: {result.sections.join(', ')}.</p>}
           {result.settings && <p>Settings: {result.settings.applied} applied{result.settings.skipped_machine_specific?.length ? `, ${result.settings.skipped_machine_specific.length} folder setting(s) kept as on this machine` : ''}.</p>}
           {result.projects && result.projects.map((p: any, i: number) => (
             <p key={i}>
               Project <b>{p.name}</b>: {p.status === 'imported' ? 'imported' : 'already present'} → <span className="font-mono text-slate-400">{p.path}</span>
-              {p.files_restored ? ` (${p.files_restored} files restored)` : ''}
+              {p.files_restored ? ` (${p.files_restored} files restored)` : ''}{p.ghidra_files_restored ? ` (${p.ghidra_files_restored} Ghidra cache files restored)` : ''}
               {p.needs_root && <span className="text-amber-300"> — empty placeholder folder: open the project and use “Change root directory” to point it at your code{p.remote_url ? ` (remote: ${p.remote_url})` : ''}.</span>}
             </p>
           ))}

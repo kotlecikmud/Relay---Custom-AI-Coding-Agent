@@ -130,7 +130,7 @@ export const WorkspaceLayout: React.FC = () => {
       if (res.tasks && res.tasks.length > 0) {
         setActiveTask(res.tasks[0]);
       }
-      // Reverse-engineering: bring back the plan under review / in progress after a reload
+      // Advanced mode: bring back the plan under review / in progress after a reload
       const re = res.session?.re_state;
       const latest = res.tasks && res.tasks.length > 0 ? res.tasks[0] : null;
       if (re?.pending_plan && latest?.status === 'Awaiting plan approval') {
@@ -278,7 +278,7 @@ export const WorkspaceLayout: React.FC = () => {
       setPendingApproval(data);
     });
 
-    // Reverse-engineering mode: the proposed plan (needs review in Supervised mode) and per-step progress
+    // Advanced mode: the proposed plan (needs review in Supervised mode) and per-step progress
     eventSource.addEventListener('plan_review', (e) => {
       const data = JSON.parse(e.data);
       setPlan({

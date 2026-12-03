@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { CheckCircle2, Circle, Loader2, RefreshCw, Server, Zap } from 'lucide-react';
 
@@ -23,9 +23,33 @@ export const LocalAISetup: React.FC = () => {
   const [testResult, setTestResult] = useState<any>(null);
   const [message, setMessage] = useState('');
 
+  // The wizard's choices are saved on the server, so they survive a reload and travel in the export bundle (Local AI setup).
+  const [urls, setUrls] = useState<Record<Provider, string>>({ ...DEFAULT_URL });
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    api.getLocalAIConfig().then((cfg: any) => {
+      const next = { ollama: cfg.ollama_url || DEFAULT_URL.ollama, lmstudio: cfg.lmstudio_url || DEFAULT_URL.lmstudio };
+      const p: Provider = cfg.provider === 'lmstudio' ? 'lmstudio' : 'ollama';
+      setUrls(next);
+      setProvider(p);
+      setBaseUrl(next[p]);
+      if (cfg.model) setSelectedModel(cfg.model);
+    }).catch(() => {}).finally(() => setLoaded(true));
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    const t = window.setTimeout(() => {
+      api.saveLocalAIConfig({ provider, ollama_url: provider === 'ollama' ? baseUrl : urls.ollama, lmstudio_url: provider === 'lmstudio' ? baseUrl : urls.lmstudio, model: selectedModel }).catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(t);
+  }, [loaded, provider, baseUrl, selectedModel]);   // eslint-disable-line react-hooks/exhaustive-deps
+
   const chooseProvider = (value: Provider) => {
+    setUrls((u) => ({ ...u, [provider]: baseUrl }));
     setProvider(value);
-    setBaseUrl(DEFAULT_URL[value]);
+    setBaseUrl(urls[value] || DEFAULT_URL[value]);
     setDiagnostics(null);
     setSelectedModel('');
     setTestResult(null);

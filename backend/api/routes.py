@@ -308,15 +308,16 @@ async def update_project(project_id: str, req: ProjectUpdateRequest, background:
 
 
 # --- Sessions ---
-VALID_MODES = ("standard", "reverse_engineering")
+from backend.agent.modes import VALID_MODES, normalize_mode, ADVANCED
+from backend.agent.documents import DocumentError, normalize_documents
 
 
 def _session_mode_fields(req) -> dict:
     """mode + unlimited_steps for a new session. Reverse engineering is a long-running job, so it defaults to no step limit."""
-    mode = (req.mode or "standard").lower()
+    mode = normalize_mode(req.mode)
     if mode not in VALID_MODES:
         raise HTTPException(status_code=400, detail=f"mode must be one of {', '.join(VALID_MODES)}")
-    unlimited = req.unlimited_steps if req.unlimited_steps is not None else (mode == "reverse_engineering")
+    unlimited = req.unlimited_steps if req.unlimited_steps is not None else (mode == ADVANCED)
     try:
         step_limit = clean_step_limit(req.step_limit)
     except ValueError as exc:
@@ -400,6 +401,15 @@ def delete_project_session(project_id: str, session_id: str, db: DBSession = Dep
     db.commit()
     return {"status": "ok", "deleted_id": session_id}
 
+def _message_out(m: Message) -> dict:
+    """A message as the UI gets it. Dropped documents travel as name / size only: their text can be megabytes."""
+    docs = [{k: v for k, v in d.items() if k != "text"} for d in (m.documents or []) if isinstance(d, dict)]
+    return {
+        "id": m.id, "session_id": m.session_id, "role": m.role, "content": m.content, "tool_call_id": m.tool_call_id,
+        "tool_calls": m.tool_calls, "images": m.images, "documents": docs or None, "created_at": m.created_at,
+    }
+
+
 @router.get("/sessions/{session_id}")
 def get_session(session_id: str, db: DBSession = Depends(get_db)):
     session = db.query(Session).filter(Session.id == session_id).first()
@@ -411,7 +421,7 @@ def get_session(session_id: str, db: DBSession = Depends(get_db)):
 
     return {
         "session": session,
-        "messages": messages,
+        "messages": [_message_out(m) for m in messages],
         "tasks": tasks,
         "usage": usage,
     }
@@ -430,9 +440,10 @@ def update_session(session_id: str, req: SessionUpdateRequest, db: DBSession = D
     if req.approval_mode is not None:
         session.approval_mode = req.approval_mode
     if req.mode is not None:
-        if req.mode.lower() not in VALID_MODES:
+        new_mode = normalize_mode(req.mode)
+        if new_mode not in VALID_MODES:
             raise HTTPException(status_code=400, detail=f"mode must be one of {', '.join(VALID_MODES)}")
-        session.mode = req.mode.lower()
+        session.mode = new_mode
     if req.unlimited_steps is not None:
         session.unlimited_steps = bool(req.unlimited_steps)
         # A task that is already running notices the change at its next step (the loop re-reads the session each step).
@@ -463,13 +474,18 @@ async def post_message(session_id: str, req: MessageSendRequest, db: DBSession =
         images = normalize_images(req.images)
     except ImageError as err:
         raise HTTPException(status_code=400, detail=str(err))
+    try:
+        documents = normalize_documents(req.documents)
+    except DocumentError as err:
+        raise HTTPException(status_code=400, detail=str(err))
     content = (req.content or "").strip()
-    if not content and not images:
-        raise HTTPException(status_code=400, detail="Write a message or attach an image.")
+    if not content and not images and not documents:
+        raise HTTPException(status_code=400, detail="Write a message, attach an image or drop a document.")
     if not content:
-        content = "Please look at the attached image(s) and use them as a reference."
+        content = ("Please read the attached document(s) and use them as the specification." if documents
+                   else "Please look at the attached image(s) and use them as a reference.")
 
-    user_msg = Message(session_id=session.id, role="user", content=content, images=images or None)
+    user_msg = Message(session_id=session.id, role="user", content=content, images=images or None, documents=documents or None)
     db.add(user_msg)
     db.commit()
 
@@ -482,7 +498,7 @@ async def post_message(session_id: str, req: MessageSendRequest, db: DBSession =
 
     agent_manager.start_task(task.id)
 
-    return {"message": user_msg, "task": task}
+    return {"message": _message_out(user_msg), "task": task}
 
 @router.post("/tasks/{task_id}/approval")
 def handle_approval(task_id: str, req: TaskApprovalRequest):
@@ -928,12 +944,12 @@ async def create_fallback_account(req: ProviderAccountCreateRequest, db: DBSessi
         enabled=req.enabled,
         status="available",
     )
-    if req.rate_limit_delay_seconds is not None:
-        acc.rate_limit_delay_seconds = max(0.0, min(MAX_DELAY, float(req.rate_limit_delay_seconds)))
-        acc.rate_limit_delay_manual = True
     db.add(acc)
     db.commit()
     db.refresh(acc)
+    if req.rate_limit_delay_seconds is not None or req.rate_limit_delay_manual is not None:
+        fallback_queue_manager.apply_delay_setting(db, acc.id, req.rate_limit_delay_seconds, bool(req.rate_limit_delay_manual))
+        db.refresh(acc)
 
     response = {"status": "ok", "account_id": acc.id, "verified": None}
     if req.enabled:
@@ -959,13 +975,9 @@ async def update_fallback_account(account_id: str, req: ProviderAccountUpdateReq
         acc.priority_order = req.priority_order
     if req.enabled is not None:
         acc.enabled = req.enabled
-    if req.rate_limit_delay_manual is False:
-        # back to automatic pacing (optionally restarting the learning from the given value)
-        fallback_queue_manager.set_auto_delay(db, acc.id, req.rate_limit_delay_seconds)
-    elif req.rate_limit_delay_seconds is not None:
-        fallback_queue_manager.set_manual_delay(db, acc.id, req.rate_limit_delay_seconds)
-    elif req.rate_limit_delay_manual is True and not acc.rate_limit_delay_manual:
-        fallback_queue_manager.set_manual_delay(db, acc.id, fallback_queue_manager.current_delay(acc))
+    db.flush()
+    if req.rate_limit_delay_seconds is not None or req.rate_limit_delay_manual is not None:
+        fallback_queue_manager.apply_delay_setting(db, acc.id, req.rate_limit_delay_seconds, req.rate_limit_delay_manual)
     db.commit()
     response = {"status": "ok", "account_id": acc.id, "verified": None}
     # Changing the connection (key, URL, model) or re-enabling must prove the connection works again.
@@ -1089,6 +1101,35 @@ async def rea_test(db: DBSession = Depends(get_db)):
         return {"ok": False, "diagnostics": diag, "error": str(exc)}
     finally:
         await bridge.stop()
+
+
+# --- Local AI wizard settings (saved so they travel with the bundle: section "local_ai_setup") ---
+LOCAL_AI_SETTING_KEYS = ("provider", "ollama_url", "lmstudio_url", "model")
+
+
+@router.get("/local-ai/config")
+def get_local_ai_config(db: DBSession = Depends(get_db)):
+    from backend.database.models import SystemSetting
+    rows = {r.key: r.value for r in db.query(SystemSetting).filter(SystemSetting.key.like("local_ai_%")).all()}
+    return {k: rows.get("local_ai_" + k, "") for k in LOCAL_AI_SETTING_KEYS}
+
+
+@router.put("/local-ai/config")
+def put_local_ai_config(payload: dict, db: DBSession = Depends(get_db)):
+    from backend.database.models import SystemSetting
+    for k in LOCAL_AI_SETTING_KEYS:
+        if k not in payload or payload[k] is None:
+            continue
+        value = str(payload[k]).strip()[:500]
+        if k == "provider" and value not in ("ollama", "lmstudio", ""):
+            raise HTTPException(status_code=400, detail="provider must be ollama or lmstudio")
+        row = db.query(SystemSetting).filter(SystemSetting.key == "local_ai_" + k).first()
+        if row:
+            row.value = value
+        else:
+            db.add(SystemSetting(key="local_ai_" + k, value=value))
+    db.commit()
+    return get_local_ai_config(db)
 
 
 # --- Local AI runtime setup / diagnostics ---

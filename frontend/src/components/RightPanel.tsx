@@ -26,7 +26,8 @@ import {
   ImagePlus,
   X,
 } from 'lucide-react';import { buildChatItems, describeCall, summarizeActivity } from './chatActivity';
-import type { ProviderAccountInfo, ImageAttachment, LiveEdit } from '../types';
+import type { ProviderAccountInfo, ImageAttachment, DocumentAttachment, LiveEdit } from '../types';
+import { fileToDocument, isDocumentFile, formatDocSize, MAX_DOCUMENTS, DOCUMENT_ACCEPT } from '../utils/documents';
 import { StepLimitField, RateDelayField } from './HeaderLimitFields';
 import { fileToAttachment, toDataUrl, MAX_IMAGES } from '../utils/images';
 import { PlanCard } from './PlanCard';
@@ -207,6 +208,8 @@ export const RightPanel: React.FC = () => {
   const [inputPrompt, setInputPrompt] = useState('');
   const [sending, setSending] = useState(false);
   const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
+  const [docAttachments, setDocAttachments] = useState<DocumentAttachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [availableProviders, setAvailableProviders] = useState<string[]>(['mock']);
@@ -331,7 +334,29 @@ export const RightPanel: React.FC = () => {
     }
   }, [activeTask?.id, activeTab]);
 
+  const addDocuments = async (files: File[]) => {
+    if (!files.length) return;
+    setAttachError(null);
+    const room = MAX_DOCUMENTS - docAttachments.length;
+    if (room <= 0) {
+      setAttachError(`You can attach up to ${MAX_DOCUMENTS} documents.`);
+      return;
+    }
+    const added: DocumentAttachment[] = [];
+    for (const f of files.slice(0, room)) {
+      try {
+        const doc = await fileToDocument(f);
+        if (!docAttachments.some((d) => d.name === doc.name) && !added.some((d) => d.name === doc.name)) added.push(doc);
+      } catch (err: any) {
+        setAttachError(err?.message || 'Could not attach that document.');
+      }
+    }
+    if (added.length) setDocAttachments((prev) => [...prev, ...added].slice(0, MAX_DOCUMENTS));
+  };
+
   const addFiles = async (files: File[]) => {
+    const docs = files.filter(isDocumentFile);
+    if (docs.length) void addDocuments(docs);
     const images = files.filter((f) => f.type.startsWith('image/'));
     if (!images.length) return;
     setAttachError(null);
@@ -361,7 +386,8 @@ export const RightPanel: React.FC = () => {
   };
 
   const handleDrop = (e: React.DragEvent) => {
-    const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'));
+    setDragOver(false);
+    const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/') || isDocumentFile(f));
     if (files.length) {
       e.preventDefault();
       void addFiles(files);
@@ -370,23 +396,25 @@ export const RightPanel: React.FC = () => {
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeSession || (!inputPrompt.trim() && attachments.length === 0) || sending) return;
+    if (!activeSession || (!inputPrompt.trim() && attachments.length === 0 && docAttachments.length === 0) || sending) return;
 
     const promptText = inputPrompt.trim();
     const sentImages = attachments;
+    const sentDocs = docAttachments;
     clearLiveEdits();
     setSending(true);
     setAttachError(null);
 
     try {
-      const res = await api.sendMessage(activeSession.id, promptText, sentImages);
+      const res = await api.sendMessage(activeSession.id, promptText, sentImages, sentDocs);
       setInputPrompt('');
       setAttachments([]);
+      setDocAttachments([]);
       const sent = res?.message;
       addMessage(
         sent && typeof sent === 'object' && sent.role
           ? sent
-          : ({ id: `local-${Date.now()}`, role: 'user', content: promptText, images: sentImages } as any)
+          : ({ id: `local-${Date.now()}`, role: 'user', content: promptText, images: sentImages, documents: sentDocs.map(({ data: _d, ...rest }) => rest) } as any)
       );
       if (res?.task) {
         // The SSE stream may already have delivered a newer status for this task; don't overwrite it.
@@ -454,12 +482,12 @@ export const RightPanel: React.FC = () => {
     }
   };
 
-  const handleModeChange = async (mode: 'standard' | 'reverse_engineering') => {
+  const handleModeChange = async (mode: 'standard' | 'advanced') => {
     if (!activeSession) return;
     try {
-      // Reverse engineering is a long job: switching to it also lifts the step limit (the user can turn it back on)
+      // Advanced mode runs long, document-driven jobs: switching to it also lifts the step limit (the user can turn it back on)
       const patch: Record<string, any> = { mode };
-      if (mode === 'reverse_engineering' && !activeSession.unlimited_steps) patch.unlimited_steps = true;
+      if (mode === 'advanced' && !activeSession.unlimited_steps) patch.unlimited_steps = true;
       const updated = await api.updateSession(activeSession.id, patch);
       setActiveSession(updated);
     } catch (err) {
@@ -557,10 +585,10 @@ export const RightPanel: React.FC = () => {
               value={activeSession?.mode || 'standard'}
               onChange={(e) => handleModeChange(e.target.value as any)}
               className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-slate-200 text-xs focus:outline-none"
-              title="Reverse engineering: read the documentation, plan, then research the binaries with Ghidra"
+              title="Advanced: drop a TXT / MD / PDF specification onto the chat; Relay plans the work with you, then builds the project or analyses source code and binaries (Ghidra / REA)"
             >
               <option value="standard">Standard</option>
-              <option value="reverse_engineering">Reverse engineering</option>
+              <option value="advanced">Advanced</option>
             </select>
           </div>
 
@@ -825,6 +853,16 @@ export const RightPanel: React.FC = () => {
                       ))}
                     </div>
                   )}
+                  {msg.role === 'user' && Array.isArray(msg.documents) && msg.documents.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {msg.documents.map((d: DocumentAttachment, i: number) => (
+                        <span key={i} className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] text-slate-300">
+                          <FileText className="w-3 h-3 text-indigo-400" /> {d.name}
+                          {formatDocSize(d) && <span className="text-slate-500">· {formatDocSize(d)}</span>}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="prose prose-invert prose-xs max-w-none break-words">
                     <ReactMarkdown>{msg.content}</ReactMarkdown>
                   </div>
@@ -840,7 +878,7 @@ export const RightPanel: React.FC = () => {
             {/* Live one-line status: "Thinking...", "Reading foo.py", "Quota reached on ... switching ..." */}
             {live && <LiveLine phase={live.phase} text={live.text} />}
 
-            {/* Reverse-engineering plan: review before the work starts, then a progress tracker */}
+            {/* Advanced-mode plan: review before the work starts, then a progress tracker */}
             <PlanCard />
 
             {/* Approval Modal Box if Pending */}
@@ -878,10 +916,24 @@ export const RightPanel: React.FC = () => {
           {/* Input Form */}
           <form
             onSubmit={handleSendMessage}
-            onDragOver={(e) => e.dataTransfer?.types?.includes('Files') && e.preventDefault()}
+            onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); setDragOver(true); } }}
+            onDragLeave={() => setDragOver(false)}
             onDrop={handleDrop}
-            className="p-3 border-t border-slate-800 bg-slate-900/40"
+            className={`p-3 border-t border-slate-800 bg-slate-900/40 ${dragOver ? 'ring-2 ring-inset ring-indigo-500/70 bg-indigo-950/30' : ''}`}
           >
+            {dragOver && <p className="text-[11px] text-indigo-300 mb-1.5">Drop TXT / MD / PDF documents or images here</p>}
+            {docAttachments.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {docAttachments.map((d, i) => (
+                  <span key={d.name} className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 pl-2 pr-1 py-1 text-[10px] text-slate-300">
+                    <FileText className="w-3 h-3 text-indigo-400" /> {d.name}
+                    <button type="button" onClick={() => setDocAttachments((prev) => prev.filter((_, j) => j !== i))} className="text-slate-500 hover:text-white" title="Remove document">
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-2 mb-2">
                 {attachments.map((im, i) => (
@@ -903,7 +955,7 @@ export const RightPanel: React.FC = () => {
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
+              accept={`image/png,image/jpeg,image/webp,image/gif,${DOCUMENT_ACCEPT}`}
               multiple
               className="hidden"
               onChange={(e) => {
@@ -929,15 +981,15 @@ export const RightPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={attachments.length >= MAX_IMAGES}
-                title="Attach reference images (or paste / drop them here)"
+                disabled={attachments.length >= MAX_IMAGES && docAttachments.length >= MAX_DOCUMENTS}
+                title="Attach images or documents (TXT / MD / PDF) - or drop them anywhere on the message box"
                 className="absolute right-9 bottom-3.5 text-slate-400 hover:text-slate-200 disabled:opacity-40 p-1"
               >
                 <ImagePlus className="w-4 h-4" />
               </button>
               <button
                 type="submit"
-                disabled={(!inputPrompt.trim() && attachments.length === 0) || sending}
+                disabled={(!inputPrompt.trim() && attachments.length === 0 && docAttachments.length === 0) || sending}
                 className="absolute right-2.5 bottom-3.5 text-indigo-400 hover:text-indigo-300 disabled:opacity-40 p-1"
               >
                 <Send className="w-4 h-4" />

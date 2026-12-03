@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session as DBSession
 
+from backend.agent.modes import normalize_mode
 from backend.database.models import (
     Checkpoint,
     Message,
@@ -25,7 +26,7 @@ from backend.database.models import (
     get_utc_now,
 )
 
-PAYLOAD_VERSION = "1.1"
+PAYLOAD_VERSION = "1.2"
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
@@ -41,7 +42,15 @@ def _parse_dt(value: Any) -> Optional[datetime]:
         return None
 
 
-def export_project_payload(db: DBSession, proj: Project) -> Dict[str, Any]:
+def export_project_payload(db: DBSession, proj: Project, *, chats: bool = True, sessions: bool = True,
+                           memories: bool = True) -> Dict[str, Any]:
+    """
+    `chats`    the messages of every session (with attached images / documents)
+    `sessions` everything about a session except its messages: provider / model / mode / approval settings, step limits,
+               Advanced-mode plan state, tasks (steps, tool executions, checkpoints) and usage
+    `memories` the project's memories
+    A session is always exported as a shell (title + date) when either `chats` or `sessions` is on, so messages have a home.
+    """
     project_data = {
         "name": proj.name,
         "description": proj.description,
@@ -54,8 +63,9 @@ def export_project_payload(db: DBSession, proj: Project) -> Dict[str, Any]:
     }
 
     sessions_data = []
-    for s in db.query(Session).filter(Session.project_id == proj.id).order_by(Session.created_at.asc()).all():
-        messages_db = db.query(Message).filter(Message.session_id == s.id).order_by(Message.created_at.asc()).all()
+    session_rows = db.query(Session).filter(Session.project_id == proj.id).order_by(Session.created_at.asc()).all() if (chats or sessions) else []
+    for s in session_rows:
+        messages_db = db.query(Message).filter(Message.session_id == s.id).order_by(Message.created_at.asc()).all() if chats else []
         messages_data = [
             {
                 "role": m.role,
@@ -63,13 +73,14 @@ def export_project_payload(db: DBSession, proj: Project) -> Dict[str, Any]:
                 "tool_call_id": m.tool_call_id,
                 "tool_calls": m.tool_calls,
                 "images": m.images,
+                "documents": m.documents,
                 "created_at": _iso(m.created_at),
             }
             for m in messages_db
         ]
 
         tasks_data = []
-        for t in db.query(Task).filter(Task.session_id == s.id).order_by(Task.created_at.asc()).all():
+        for t in (db.query(Task).filter(Task.session_id == s.id).order_by(Task.created_at.asc()).all() if sessions else []):
             tasks_data.append({
                 "prompt": t.prompt,
                 "status": t.status,
@@ -114,29 +125,29 @@ def export_project_payload(db: DBSession, proj: Project) -> Dict[str, Any]:
                 "total_tokens": u.total_tokens,
                 "cost_usd": u.cost_usd,
             }
-            for u in db.query(UsageRecord).filter(UsageRecord.session_id == s.id).all()
+            for u in (db.query(UsageRecord).filter(UsageRecord.session_id == s.id).all() if sessions else [])
         ]
 
-        sessions_data.append({
-            "title": s.title,
-            "provider": s.provider,
-            "model": s.model,
-            "approval_mode": s.approval_mode,
-            "mode": s.mode,
-            "unlimited_steps": s.unlimited_steps,
-            "step_limit": s.step_limit,
-            "re_state": s.re_state,
-            "custom_approval_rules": s.custom_approval_rules,
-            "created_at": _iso(s.created_at),
-            "messages": messages_data,
-            "tasks": tasks_data,
-            "usage_records": usage_data,
-        })
+        entry = {"title": s.title, "created_at": _iso(s.created_at), "messages": messages_data}
+        if sessions:
+            entry.update({
+                "provider": s.provider,
+                "model": s.model,
+                "approval_mode": s.approval_mode,
+                "mode": normalize_mode(s.mode),
+                "unlimited_steps": s.unlimited_steps,
+                "step_limit": s.step_limit,
+                "re_state": s.re_state,
+                "custom_approval_rules": s.custom_approval_rules,
+                "tasks": tasks_data,
+                "usage_records": usage_data,
+            })
+        sessions_data.append(entry)
 
     memories_data = [
         # "value" is kept so exports from older versions and newer ones can be read by either
         {"key": m.key, "content": m.content, "value": m.content, "category": m.category}
-        for m in db.query(ProjectMemory).filter(ProjectMemory.project_id == proj.id).all()
+        for m in (db.query(ProjectMemory).filter(ProjectMemory.project_id == proj.id).all() if memories else [])
     ]
 
     return {
@@ -145,6 +156,7 @@ def export_project_payload(db: DBSession, proj: Project) -> Dict[str, Any]:
         "project": project_data,
         "sessions": sessions_data,
         "memories": memories_data,
+        "contains": {"chats": chats, "sessions": sessions, "memories": memories},
     }
 
 
@@ -182,7 +194,7 @@ def import_project_payload(
             provider=sdata.get("provider", "mock"),
             model=sdata.get("model", "mock-model"),
             approval_mode=sdata.get("approval_mode", "Supervised"),
-            mode=sdata.get("mode", "standard"),
+            mode=normalize_mode(sdata.get("mode")),
             unlimited_steps=bool(sdata.get("unlimited_steps", False)),
             step_limit=sdata.get("step_limit") or None,
             re_state=sdata.get("re_state"),
@@ -202,6 +214,7 @@ def import_project_payload(
                 tool_call_id=mdata.get("tool_call_id"),
                 tool_calls=mdata.get("tool_calls"),
                 images=mdata.get("images"),
+                documents=mdata.get("documents"),
             )
             created_at = _parse_dt(mdata.get("created_at"))
             if created_at:

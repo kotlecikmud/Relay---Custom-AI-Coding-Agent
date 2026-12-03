@@ -15,6 +15,7 @@ dependencies = [
     "gitpython>=3.1.42",
     "python-multipart>=0.0.9",
     "cryptography>=42.0.5",
+    "pypdf>=4.0.0",
 ]
 
 [project.optional-dependencies]

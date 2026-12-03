@@ -33,7 +33,7 @@ const StatusIcon: React.FC<{ status?: PlanStep['status'] }> = ({ status }) => {
 };
 
 /**
- * Reverse-engineering plan.
+ * Advanced-mode plan.
  *  - Supervised: the user reviews the proposed plan (edit / delete / add steps, comment for a revision) and approves it.
  *  - Autonomous or after approval: a progress tracker the agent updates while it works.
  */

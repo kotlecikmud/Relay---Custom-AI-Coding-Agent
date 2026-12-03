@@ -1,18 +1,33 @@
 """
-Workstation bundle: settings + API keys + projects in ONE zip that can be imported on another machine.
+Workstation bundle: EVERYTHING configurable in ONE zip that can be imported on another machine. Every part is optional on export
+and on import.
+
+Sections (names used by the API and the UI)
+-------------------------------------------
+settings       general system settings (agent prompt and rules, command permissions, default step limit, workspaces folder, ...)
+ghidra_config  Ghidra settings (install folder, JDK, Python, heap, projects folder)
+rea_config     REA settings (launcher, arguments, timeout)
+local_ai_setup the Local AI wizard (runtime, URL, model) and the local-runtime provider accounts (Ollama, LM Studio, vLLM)
+api_keys       the API keys of the fallback queue with their rate-limit delay (hosted providers), encrypted with the PASSPHRASE
+projects       project list + memories (+ optionally the working tree of each project)
+chats          the messages of every session (including attached images and dropped documents)
+sessions       everything else about a session: provider / model / mode / approval, step limits, Advanced-mode plan, tasks, usage
+ghidra_cache   the analysed Ghidra projects of each project (so nothing has to be re-analysed)
 
 Layout of the zip
 -----------------
-manifest.json                  what is inside (counts, project list, how the keys are protected)
-settings.json                  every system setting (agent prompt, Ghidra / REA config, command permissions, ...)
-accounts.json                  the API keys of the fallback queue, with their pacing; keys are encrypted with the PASSPHRASE
+manifest.json                  what is inside (sections, counts, project list, how the keys are protected)
+settings.json                  {"system_settings": [{key, value}], "machine_specific": [...]}   (all categories, split by key on import)
+accounts.json                  accounts + legacy provider settings; keys encrypted with the passphrase
 projects/<nnn>/project.json    one project: metadata, sessions, messages, tasks, memories
 projects/<nnn>/files/...       optional: the project's working tree (build / dependency folders left out)
+projects/<nnn>/ghidra/...      optional: the project's Ghidra project folder (analysis database)
 
 API keys are stored encrypted on every machine with that machine's own SECRET_KEY, so a copy of the database row would be
 unreadable elsewhere. The bundle therefore decrypts each key and re-encrypts it with a key derived from the passphrase you
 type (PBKDF2-HMAC-SHA256 + Fernet). Importing asks for the passphrase and re-encrypts the key for the new machine.
 Without the passphrase the keys cannot be read; the rest of the bundle can still be imported.
+Version 1 bundles (before the sections existed) can still be imported.
 """
 from __future__ import annotations
 
@@ -20,6 +35,7 @@ import base64
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import zipfile
@@ -39,7 +55,7 @@ from starlette.background import BackgroundTask
 from backend.api.project_io import export_project_payload, import_project_payload
 from backend.config.workspace_manager import workspace_manager
 from backend.context.project_detector import ProjectDetector
-from backend.database.models import Project, ProviderAccount, ProviderSetting, SystemSetting, get_db, get_utc_now
+from backend.database.models import Message, Project, ProviderAccount, ProviderSetting, Session, SystemSetting, get_db, get_utc_now
 from backend.security.manager import security_manager
 from backend.tools.ignore_rules import is_ignored_directory
 
@@ -47,10 +63,26 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
 
 BUNDLE_FORMAT = "relay-bundle"
-BUNDLE_VERSION = 1
+BUNDLE_VERSION = 2
 KDF_ITERATIONS = 390_000
 MIN_PASSPHRASE = 8
 CHECK_TEXT = b"relay-bundle-passphrase-check"
+
+SECTIONS = ("settings", "ghidra_config", "rea_config", "local_ai_setup", "api_keys", "projects", "chats", "sessions", "ghidra_cache")
+LOCAL_PROVIDERS = {"ollama", "local_qwen", "lmstudio", "vllm"}
+GHIDRA_PREFIX, REA_PREFIX, LOCAL_AI_PREFIX = "ghidra_", "rea_", "local_ai_"
+
+
+def setting_section(key: str) -> str:
+    """Which section a system-setting key belongs to."""
+    if key.startswith(GHIDRA_PREFIX):
+        return "ghidra_config"
+    if key.startswith(REA_PREFIX):
+        return "rea_config"
+    if key.startswith(LOCAL_AI_PREFIX):
+        return "local_ai_setup"
+    return "settings"
+
 
 # Settings that describe THIS machine (folders, installs). They are exported, but only applied on import when asked to.
 MACHINE_SPECIFIC_SETTINGS = {
@@ -81,25 +113,45 @@ def _decrypt_local_key(token: Optional[str]) -> Optional[str]:
 # ----------------------------------------------------------------------------------------------- export
 class BundleExportRequest(BaseModel):
     passphrase: Optional[str] = None          # required when API keys are included
-    include_keys: bool = True
-    include_settings: bool = True
-    include_projects: bool = True
+    sections: Optional[List[str]] = None      # any of SECTIONS; None = derive from the legacy flags below (default: everything but ghidra_cache)
     project_ids: Optional[List[str]] = None   # None = every project
     include_files: bool = False               # also put the working tree of each project into the zip
     include_git: bool = False                 # with include_files: keep the .git folder (history) too
+    # legacy flags of bundle version 1 (used only when `sections` is omitted)
+    include_keys: bool = True
+    include_settings: bool = True
+    include_projects: bool = True
+
+    def chosen(self) -> List[str]:
+        if self.sections is not None:
+            bad = [x for x in self.sections if x not in SECTIONS]
+            if bad:
+                raise HTTPException(status_code=400, detail=f"Unknown section(s): {', '.join(bad)}. Valid: {', '.join(SECTIONS)}.")
+            return [x for x in SECTIONS if x in self.sections]
+        out: List[str] = []
+        if self.include_settings:
+            out += ["settings", "ghidra_config", "rea_config", "local_ai_setup"]
+        if self.include_keys:
+            out.append("api_keys")
+        if self.include_projects:
+            out += ["projects", "chats", "sessions"]
+        return out
 
 
-def _add_project_files(zf: zipfile.ZipFile, root: Path, prefix: str, include_git: bool, budget: Dict[str, int]) -> Dict[str, Any]:
+def _add_tree(zf: zipfile.ZipFile, root: Path, arc_prefix: str, budget: Dict[str, int], *, include_git: bool = False,
+              skip_names: tuple = (), ignore_build_dirs: bool = True) -> Dict[str, Any]:
     added, skipped_big, skipped_budget = 0, [], False
     if not root.is_dir():
         return {"files": 0, "skipped_large": [], "truncated": False, "missing_root": True}
     for current, dirs, files in os.walk(root):
         cur = Path(current)
-        dirs[:] = sorted(
-            d for d in dirs
-            if (d == ".git" and include_git) or not is_ignored_directory(d, cur)
-        )
+        if ignore_build_dirs:
+            dirs[:] = sorted(d for d in dirs if (d == ".git" and include_git) or not is_ignored_directory(d, cur))
+        else:
+            dirs[:] = sorted(dirs)
         for name in sorted(files):
+            if name.endswith(skip_names) if skip_names else False:
+                continue
             fp = cur / name
             try:
                 if fp.is_symlink() or not fp.is_file():
@@ -115,7 +167,7 @@ def _add_project_files(zf: zipfile.ZipFile, root: Path, prefix: str, include_git
                 skipped_budget = True
                 continue
             try:
-                zf.write(fp, f"{prefix}/files/{rel}")
+                zf.write(fp, f"{arc_prefix}/{rel}")
             except (OSError, ValueError):
                 continue
             budget["left"] -= size
@@ -123,14 +175,67 @@ def _add_project_files(zf: zipfile.ZipFile, root: Path, prefix: str, include_git
     return {"files": added, "skipped_large": skipped_big[:50], "truncated": skipped_budget}
 
 
+def _add_project_files(zf, root, prefix, include_git, budget):
+    return _add_tree(zf, root, f"{prefix}/files", budget, include_git=include_git)
+
+
+def ghidra_project_dir(db: DBSession, project_id: str) -> Path:
+    """Where Ghidra keeps the analysed programs of one Relay project (same naming as GhidraBridge)."""
+    from backend.ghidra_bridge.manager import load_config
+    return load_config(db).effective_projects_dir() / re.sub(r"[^A-Za-z0-9_.-]", "_", project_id)
+
+
+def _dir_size(path: Path) -> int:
+    total = 0
+    if path.is_dir():
+        for cur, _d, files in os.walk(path):
+            for f in files:
+                try:
+                    total += (Path(cur) / f).stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+@router.get("/settings/bundle/overview")
+def bundle_overview(db: DBSession = Depends(get_db)):
+    """What could go into an export: counts per section, so the UI can show sizes before the zip is built."""
+    rows = db.query(SystemSetting).all()
+    counts = {k: 0 for k in ("settings", "ghidra_config", "rea_config", "local_ai_setup")}
+    for r in rows:
+        counts[setting_section(r.key)] += 1
+    accounts = db.query(ProviderAccount).all()
+    projects = []
+    for p in db.query(Project).order_by(Project.created_at.asc()).all():
+        sess = db.query(Session).filter(Session.project_id == p.id).all()
+        ids = [x.id for x in sess]
+        msgs = db.query(Message).filter(Message.session_id.in_(ids)).count() if ids else 0
+        projects.append({"id": p.id, "name": p.name, "path": p.path, "sessions": len(sess), "messages": msgs,
+                         "ghidra_cache_bytes": _dir_size(ghidra_project_dir(db, p.id))})
+    return {
+        "counts": {**counts,
+                   "api_keys": sum(1 for a in accounts if a.provider_name not in LOCAL_PROVIDERS),
+                   "local_ai_accounts": sum(1 for a in accounts if a.provider_name in LOCAL_PROVIDERS),
+                   "projects": len(projects)},
+        "projects": projects,
+        "sections": list(SECTIONS),
+    }
+
+
 @router.post("/settings/bundle/export")
 def export_bundle(req: BundleExportRequest, db: DBSession = Depends(get_db)):
-    accounts = db.query(ProviderAccount).order_by(ProviderAccount.priority_order.asc(), ProviderAccount.created_at.asc()).all()
-    legacy = db.query(ProviderSetting).all()
+    chosen = req.chosen()
+    if not chosen:
+        raise HTTPException(status_code=400, detail="Choose at least one section to export.")
+    all_accounts = db.query(ProviderAccount).order_by(ProviderAccount.priority_order.asc(), ProviderAccount.created_at.asc()).all()
+    accounts = [a for a in all_accounts
+                if (a.provider_name in LOCAL_PROVIDERS and "local_ai_setup" in chosen)
+                or (a.provider_name not in LOCAL_PROVIDERS and "api_keys" in chosen)]
+    legacy = db.query(ProviderSetting).all() if "api_keys" in chosen else []
     has_keys = any(a.encrypted_api_key for a in accounts) or any(p.encrypted_api_key for p in legacy)
 
     passphrase = (req.passphrase or "").strip()
-    if req.include_keys and has_keys and len(passphrase) < MIN_PASSPHRASE:
+    if has_keys and len(passphrase) < MIN_PASSPHRASE:
         raise HTTPException(
             status_code=400,
             detail=f"Choose a passphrase of at least {MIN_PASSPHRASE} characters. It protects the API keys inside the zip, and you "
@@ -138,7 +243,7 @@ def export_bundle(req: BundleExportRequest, db: DBSession = Depends(get_db)):
         )
 
     salt = os.urandom(16)
-    fernet = _derive_fernet(passphrase, salt) if (req.include_keys and has_keys) else None
+    fernet = _derive_fernet(passphrase, salt) if has_keys else None
 
     tmp = tempfile.NamedTemporaryFile(prefix="relay-bundle-", suffix=".zip", delete=False)
     tmp.close()
@@ -146,6 +251,7 @@ def export_bundle(req: BundleExportRequest, db: DBSession = Depends(get_db)):
         "format": BUNDLE_FORMAT,
         "version": BUNDLE_VERSION,
         "created_at": get_utc_now().isoformat(),
+        "sections": {name: {"included": name in chosen} for name in SECTIONS},
         "keys": {"included": False, "count": 0},
         "settings": {"included": False, "count": 0},
         "projects": [],
@@ -153,10 +259,10 @@ def export_bundle(req: BundleExportRequest, db: DBSession = Depends(get_db)):
     }
     try:
         with zipfile.ZipFile(tmp.name, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            # --- API keys / accounts
-            account_rows: List[Dict[str, Any]] = []
-            key_count = 0
-            if req.include_keys:
+            # --- accounts: hosted ones are the "api_keys" section, local runtimes belong to "local_ai_setup"
+            if accounts or legacy or "api_keys" in chosen or "local_ai_setup" in chosen:
+                account_rows: List[Dict[str, Any]] = []
+                key_count = 0
                 for a in accounts:
                     plain = _decrypt_local_key(a.encrypted_api_key)
                     if a.encrypted_api_key and plain is None:
@@ -166,11 +272,13 @@ def export_bundle(req: BundleExportRequest, db: DBSession = Depends(get_db)):
                     key_count += 1 if enc else 0
                     account_rows.append({
                         "provider_name": a.provider_name,
+                        "section": "local_ai_setup" if a.provider_name in LOCAL_PROVIDERS else "api_keys",
                         "label": a.label,
                         "base_url": a.base_url,
                         "default_model": a.default_model,
                         "priority_order": a.priority_order,
                         "enabled": bool(a.enabled),
+                        # the one delay setting: the value + whether the app keeps learning it
                         "rate_limit_delay_seconds": a.rate_limit_delay_seconds,
                         "rate_limit_delay_manual": bool(a.rate_limit_delay_manual),
                         "rate_limit_samples": a.rate_limit_samples or [],
@@ -187,7 +295,9 @@ def export_bundle(req: BundleExportRequest, db: DBSession = Depends(get_db)):
                         "api_key_enc": fernet.encrypt(plain.encode("utf-8")).decode("ascii") if (plain and fernet) else None,
                     })
                 zf.writestr("accounts.json", json.dumps({"accounts": account_rows, "provider_settings": legacy_rows}, indent=2))
-                manifest["keys"] = {"included": True, "count": key_count, "accounts": len(account_rows)}
+                manifest["keys"] = {"included": True, "count": key_count, "accounts": len(account_rows),
+                                    "api_keys": sum(1 for r in account_rows if r["section"] == "api_keys"),
+                                    "local_ai_accounts": sum(1 for r in account_rows if r["section"] == "local_ai_setup")}
                 if fernet:
                     manifest["keys"].update({
                         "encrypted": True,
@@ -196,28 +306,40 @@ def export_bundle(req: BundleExportRequest, db: DBSession = Depends(get_db)):
                     })
                 else:
                     manifest["keys"]["encrypted"] = False
+                manifest["sections"]["api_keys"].update({"count": manifest["keys"]["api_keys"]})
+                manifest["sections"]["local_ai_setup"].update({"accounts": manifest["keys"]["local_ai_accounts"]})
 
-            # --- settings
-            if req.include_settings:
-                rows = [{"key": s.key, "value": s.value} for s in db.query(SystemSetting).order_by(SystemSetting.key).all()]
+            # --- settings, split into their categories
+            setting_sections = [x for x in ("settings", "ghidra_config", "rea_config", "local_ai_setup") if x in chosen]
+            if setting_sections:
+                rows = [{"key": r.key, "value": r.value, "section": setting_section(r.key)}
+                        for r in db.query(SystemSetting).order_by(SystemSetting.key).all()
+                        if setting_section(r.key) in setting_sections]
                 zf.writestr("settings.json", json.dumps({"system_settings": rows, "machine_specific": sorted(MACHINE_SPECIFIC_SETTINGS)}, indent=2))
                 manifest["settings"] = {"included": True, "count": len(rows)}
+                for name in setting_sections:
+                    manifest["sections"][name]["count"] = sum(1 for r in rows if r["section"] == name)
 
-            # --- projects
-            if req.include_projects:
+            # --- projects (+ chats / sessions / ghidra cache, which all hang off a project)
+            need_projects = any(x in chosen for x in ("projects", "chats", "sessions", "ghidra_cache"))
+            if need_projects:
                 q = db.query(Project).order_by(Project.created_at.asc())
                 if req.project_ids is not None:
                     q = q.filter(Project.id.in_(req.project_ids))
                 budget = {"left": MAX_TOTAL_BYTES}
+                running = set(_running_ghidra_projects())
                 for idx, proj in enumerate(q.all(), start=1):
                     prefix = f"projects/{idx:03d}"
-                    payload = export_project_payload(db, proj)
+                    payload = export_project_payload(db, proj, chats="chats" in chosen, sessions="sessions" in chosen,
+                                                     memories="projects" in chosen)
                     zf.writestr(f"{prefix}/project.json", json.dumps(payload, indent=2, default=str))
                     entry: Dict[str, Any] = {
                         "index": idx, "name": proj.name, "project_type": proj.project_type, "original_path": proj.path,
-                        "remote_url": proj.remote_url, "sessions": len(payload["sessions"]), "has_files": False, "file_count": 0,
+                        "remote_url": proj.remote_url, "sessions": len(payload["sessions"]),
+                        "messages": sum(len(x.get("messages") or []) for x in payload["sessions"]),
+                        "has_files": False, "file_count": 0, "has_ghidra_cache": False, "ghidra_files": 0,
                     }
-                    if req.include_files:
+                    if req.include_files and "projects" in chosen:
                         info = _add_project_files(zf, Path(proj.path), prefix, req.include_git, budget)
                         entry["has_files"] = info["files"] > 0
                         entry["file_count"] = info["files"]
@@ -228,7 +350,22 @@ def export_bundle(req: BundleExportRequest, db: DBSession = Depends(get_db)):
                                 f"Project '{proj.name}': {len(info['skipped_large'])} file(s) over {MAX_FILE_BYTES // 1024 // 1024} MB left out.")
                         if info["truncated"]:
                             manifest["warnings"].append(f"Project '{proj.name}': the {MAX_TOTAL_BYTES // 1024 // 1024 // 1024} GB size cap was reached; some files are missing.")
+                    if "ghidra_cache" in chosen:
+                        gdir = ghidra_project_dir(db, proj.id)
+                        if proj.id in running:
+                            manifest["warnings"].append(f"Project '{proj.name}': Ghidra was running for it, so its cache may be mid-write. Close the chat's Ghidra work and export again for a clean copy.")
+                        ginfo = _add_tree(zf, gdir, f"{prefix}/ghidra", budget, skip_names=(".lock", ".lock~"), ignore_build_dirs=False)
+                        entry["has_ghidra_cache"] = ginfo["files"] > 0
+                        entry["ghidra_files"] = ginfo["files"]
+                        if ginfo["skipped_large"]:
+                            manifest["warnings"].append(f"Project '{proj.name}': {len(ginfo['skipped_large'])} Ghidra cache file(s) over {MAX_FILE_BYTES // 1024 // 1024} MB left out.")
+                        if ginfo["truncated"]:
+                            manifest["warnings"].append(f"Project '{proj.name}': the size cap was reached; part of the Ghidra cache is missing.")
                     manifest["projects"].append(entry)
+                manifest["sections"]["projects"]["count"] = len(manifest["projects"])
+                manifest["sections"]["chats"]["count"] = sum(e["messages"] for e in manifest["projects"])
+                manifest["sections"]["sessions"]["count"] = sum(e["sessions"] for e in manifest["projects"]) if "sessions" in chosen else 0
+                manifest["sections"]["ghidra_cache"]["count"] = sum(1 for e in manifest["projects"] if e["has_ghidra_cache"])
 
             zf.writestr("manifest.json", json.dumps(manifest, indent=2))
     except Exception:
@@ -245,6 +382,14 @@ def export_bundle(req: BundleExportRequest, db: DBSession = Depends(get_db)):
         filename=f"relay-bundle-{stamp}.zip",
         background=BackgroundTask(lambda: os.path.exists(tmp.name) and os.unlink(tmp.name)),
     )
+
+
+def _running_ghidra_projects() -> List[str]:
+    try:
+        from backend.ghidra_bridge.manager import ghidra_manager
+        return ghidra_manager.running_bridges()
+    except Exception:
+        return []
 
 
 # ----------------------------------------------------------------------------------------------- import helpers
@@ -269,6 +414,33 @@ def _read_manifest(zf: zipfile.ZipFile) -> Dict[str, Any]:
     return manifest
 
 
+def _manifest_sections(zf: zipfile.ZipFile, manifest: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Per-section {included, count}. Version 1 bundles have no `sections`; they are derived from what the zip holds."""
+    if isinstance(manifest.get("sections"), dict):
+        return {name: dict(manifest["sections"].get(name) or {"included": False}) for name in SECTIONS}
+    out: Dict[str, Dict[str, Any]] = {name: {"included": False, "count": 0} for name in SECTIONS}
+    keys = manifest.get("keys") or {}
+    if keys.get("included"):
+        out["api_keys"] = {"included": True, "count": keys.get("count", 0)}
+    if (manifest.get("settings") or {}).get("included"):
+        try:
+            rows = json.loads(zf.read("settings.json").decode("utf-8")).get("system_settings", [])
+        except (KeyError, ValueError):
+            rows = []
+        for r in rows:
+            sec = setting_section(r.get("key", ""))
+            out[sec]["included"] = True
+            out[sec]["count"] = out[sec].get("count", 0) + 1
+    projects = manifest.get("projects") or []
+    if projects:
+        out["projects"] = {"included": True, "count": len(projects)}
+        out["chats"] = {"included": True, "count": 0}
+        out["sessions"] = {"included": True, "count": sum(int(p.get("sessions", 0)) for p in projects)}
+    if any(p.get("has_ghidra_cache") for p in projects):
+        out["ghidra_cache"] = {"included": True, "count": sum(1 for p in projects if p.get("has_ghidra_cache"))}
+    return out
+
+
 def _bundle_fernet(manifest: Dict[str, Any], passphrase: str) -> Optional[Fernet]:
     """Fernet for the bundle's keys. None when the bundle has no encrypted keys; HTTP 400 on a wrong passphrase."""
     keys = manifest.get("keys") or {}
@@ -286,11 +458,11 @@ def _bundle_fernet(manifest: Dict[str, Any], passphrase: str) -> Optional[Fernet
     return fernet
 
 
-def _safe_extract(zf: zipfile.ZipFile, prefix: str, dest: Path) -> int:
-    """Extract `<prefix>/files/*` into dest. Refuses paths that would leave dest and stops at the size caps."""
+def _safe_extract(zf: zipfile.ZipFile, prefix: str, dest: Path, sub: str = "files") -> int:
+    """Extract `<prefix>/<sub>/*` into dest. Refuses paths that would leave dest and stops at the size caps."""
     dest = dest.resolve()
     dest.mkdir(parents=True, exist_ok=True)
-    start = f"{prefix}/files/"
+    start = f"{prefix}/{sub}/"
     total, count = 0, 0
     for info in zf.infolist():
         if not info.filename.startswith(start) or info.is_dir():
@@ -325,7 +497,7 @@ def _accounts_by_identity(db: DBSession) -> List[Dict[str, Any]]:
     ]
 
 
-def _import_accounts(db: DBSession, zf: zipfile.ZipFile, fernet: Optional[Fernet], result: Dict[str, Any]) -> None:
+def _import_accounts(db: DBSession, zf: zipfile.ZipFile, fernet: Optional[Fernet], result: Dict[str, Any], wanted: set) -> None:
     try:
         data = json.loads(zf.read("accounts.json").decode("utf-8"))
     except KeyError:
@@ -334,6 +506,9 @@ def _import_accounts(db: DBSession, zf: zipfile.ZipFile, fernet: Optional[Fernet
     offset = len(existing)
     added = skipped = with_key = 0
     for row in data.get("accounts", []):
+        row_section = row.get("section") or ("local_ai_setup" if row.get("provider_name") in LOCAL_PROVIDERS else "api_keys")
+        if row_section not in wanted:
+            continue
         token = row.get("api_key_enc")
         plain: Optional[str] = None
         if token and fernet:
@@ -372,7 +547,7 @@ def _import_accounts(db: DBSession, zf: zipfile.ZipFile, fernet: Optional[Fernet
         added += 1
         with_key += 1 if plain else 0
     # legacy per-provider settings (only fill the ones that do not exist yet)
-    for row in data.get("provider_settings", []):
+    for row in (data.get("provider_settings", []) if "api_keys" in wanted else []):
         if db.query(ProviderSetting).filter(ProviderSetting.provider_name == row.get("provider_name")).first():
             continue
         plain = None
@@ -390,7 +565,7 @@ def _import_accounts(db: DBSession, zf: zipfile.ZipFile, fernet: Optional[Fernet
     result["accounts"] = {"added": added, "already_present": skipped, "with_key": with_key}
 
 
-def _import_settings(db: DBSession, zf: zipfile.ZipFile, apply_machine_paths: bool, result: Dict[str, Any]) -> None:
+def _import_settings(db: DBSession, zf: zipfile.ZipFile, apply_machine_paths: bool, result: Dict[str, Any], wanted: set) -> None:
     try:
         data = json.loads(zf.read("settings.json").decode("utf-8"))
     except KeyError:
@@ -398,7 +573,7 @@ def _import_settings(db: DBSession, zf: zipfile.ZipFile, apply_machine_paths: bo
     applied, skipped = 0, []
     for row in data.get("system_settings", []):
         key, value = row.get("key"), row.get("value")
-        if not key or value is None:
+        if not key or value is None or setting_section(key) not in wanted:
             continue
         if key in MACHINE_SPECIFIC_SETTINGS and not apply_machine_paths:
             skipped.append(key)
@@ -410,10 +585,31 @@ def _import_settings(db: DBSession, zf: zipfile.ZipFile, apply_machine_paths: bo
             db.add(SystemSetting(key=key, value=value))
         applied += 1
     result["settings"] = {"applied": applied, "skipped_machine_specific": skipped}
+    if "ghidra_config" in wanted and any(k.startswith(GHIDRA_PREFIX) for k in skipped):
+        result["warnings"].append("Ghidra folders of the other machine were not applied; set the install folder in Settings -> Ghidra, or import again with 'apply folder paths'.")
+
+
+def _filter_payload(payload: Dict[str, Any], sections: set) -> Dict[str, Any]:
+    """Keep only the parts of a project payload that were asked for."""
+    payload = dict(payload)
+    if "projects" not in sections:
+        payload["memories"] = []
+    out_sessions = []
+    for sd in payload.get("sessions", []):
+        sd = dict(sd)
+        if "chats" not in sections:
+            sd["messages"] = []
+        if "sessions" not in sections:
+            for k in ("provider", "model", "approval_mode", "mode", "unlimited_steps", "step_limit", "re_state",
+                      "custom_approval_rules", "tasks", "usage_records"):
+                sd.pop(k, None)
+        out_sessions.append(sd)
+    payload["sessions"] = out_sessions if ("chats" in sections or "sessions" in sections) else []
+    return payload
 
 
 def _import_projects(db: DBSession, zf: zipfile.ZipFile, manifest: Dict[str, Any], wanted: Optional[List[int]],
-                     path_map: Dict[int, str], result: Dict[str, Any], background: BackgroundTasks) -> None:
+                     path_map: Dict[int, str], result: Dict[str, Any], background: BackgroundTasks, sections: set) -> None:
     from backend.api.routes import _index_project_in_background     # lazy: routes imports this package's siblings
     workspaces = workspace_manager.get_workspaces_dir(db)
     projects_out: List[Dict[str, Any]] = []
@@ -428,19 +624,21 @@ def _import_projects(db: DBSession, zf: zipfile.ZipFile, manifest: Dict[str, Any
         except KeyError:
             result["warnings"].append(f"Project #{idx} ('{entry.get('name')}') has no data in the bundle; skipped.")
             continue
+        payload = _filter_payload(payload, sections)
         name = entry.get("name") or (payload.get("project") or {}).get("name") or f"project-{idx}"
         original = entry.get("original_path") or ""
         needs_root = False
         restored = 0
 
+        want_files = bool(entry.get("has_files")) and "projects" in sections
         if idx in path_map and path_map[idx].strip():
             dest = Path(path_map[idx].strip()).expanduser()
             if not dest.is_absolute():
                 raise HTTPException(status_code=400, detail=f"Root directory for '{name}' must be an absolute path.")
             dest.mkdir(parents=True, exist_ok=True)
-            if entry.get("has_files"):
+            if want_files:
                 restored = _safe_extract(zf, prefix, dest)
-        elif entry.get("has_files"):
+        elif want_files:
             dest = workspaces / f"{_clean_name(name)}_{os.urandom(4).hex()}"
             restored = _safe_extract(zf, prefix, dest)
         elif original and Path(original).is_dir():
@@ -459,9 +657,12 @@ def _import_projects(db: DBSession, zf: zipfile.ZipFile, manifest: Dict[str, Any
         db.flush()
         existing_paths.add((name, str(dest)))
         background.add_task(_index_project_in_background, proj.id, proj.path)
+        ghidra_restored = 0
+        if "ghidra_cache" in sections and entry.get("has_ghidra_cache"):
+            ghidra_restored = _safe_extract(zf, prefix, ghidra_project_dir(db, proj.id), sub="ghidra")
         projects_out.append({
             "id": proj.id, "name": name, "status": "imported", "path": str(dest),
-            "files_restored": restored, "needs_root": needs_root,
+            "files_restored": restored, "ghidra_files_restored": ghidra_restored, "needs_root": needs_root,
             "remote_url": proj.remote_url, "original_path": original,
         })
     result["projects"] = projects_out
@@ -490,6 +691,7 @@ def inspect_bundle(file: UploadFile = File(...), passphrase: str = Form("")):
             return {
                 "created_at": manifest.get("created_at"),
                 "version": manifest.get("version"),
+                "sections": _manifest_sections(zf, manifest),
                 "keys": {"included": bool(keys.get("included")), "count": keys.get("count", 0),
                          "needs_passphrase": bool(keys.get("included") and keys.get("encrypted"))},
                 "settings": manifest.get("settings") or {},
@@ -509,7 +711,8 @@ def import_bundle(
     background: BackgroundTasks,
     file: UploadFile = File(...),
     passphrase: str = Form(""),
-    import_keys: bool = Form(True),
+    sections: str = Form(""),                 # comma-separated section names to import; empty = use the legacy flags below
+    import_keys: bool = Form(True),           # legacy flags (bundle version 1 clients)
     import_settings: bool = Form(True),
     import_projects: bool = Form(True),
     apply_machine_paths: bool = Form(False),
@@ -525,6 +728,21 @@ def import_bundle(
             raise HTTPException(status_code=400, detail="This file is not a valid zip archive.")
         with zf:
             manifest = _read_manifest(zf)
+            available = {n for n, v in _manifest_sections(zf, manifest).items() if v.get("included")}
+            if sections.strip():
+                asked = {x.strip() for x in sections.split(",") if x.strip()}
+                bad = asked - set(SECTIONS)
+                if bad:
+                    raise HTTPException(status_code=400, detail=f"Unknown section(s): {', '.join(sorted(bad))}.")
+            else:
+                asked = set()
+                if import_settings:
+                    asked |= {"settings", "ghidra_config", "rea_config", "local_ai_setup"}
+                if import_keys:
+                    asked.add("api_keys")
+                if import_projects:
+                    asked |= {"projects", "chats", "sessions", "ghidra_cache"}
+            chosen = asked & available
             wanted: Optional[List[int]] = None
             if project_indexes.strip():
                 try:
@@ -536,15 +754,17 @@ def import_bundle(
             except (ValueError, AttributeError):
                 raise HTTPException(status_code=400, detail="project_paths must be a JSON object.")
 
-            fernet = _bundle_fernet(manifest, passphrase) if (import_keys and (manifest.get("keys") or {}).get("included")) else None
-            result: Dict[str, Any] = {"status": "ok", "warnings": list(manifest.get("warnings") or [])}
+            wants_accounts = bool(chosen & {"api_keys", "local_ai_setup"}) and (manifest.get("keys") or {}).get("included")
+            fernet = _bundle_fernet(manifest, passphrase) if wants_accounts else None
+            result: Dict[str, Any] = {"status": "ok", "warnings": list(manifest.get("warnings") or []), "sections": sorted(chosen)}
             try:
-                if import_keys and (manifest.get("keys") or {}).get("included"):
-                    _import_accounts(db, zf, fernet, result)
-                if import_settings and (manifest.get("settings") or {}).get("included"):
-                    _import_settings(db, zf, apply_machine_paths, result)
-                if import_projects and manifest.get("projects"):
-                    _import_projects(db, zf, manifest, wanted, path_map, result, background)
+                if wants_accounts:
+                    _import_accounts(db, zf, fernet, result, chosen)
+                setting_wanted = chosen & {"settings", "ghidra_config", "rea_config", "local_ai_setup"}
+                if setting_wanted and (manifest.get("settings") or {}).get("included"):
+                    _import_settings(db, zf, apply_machine_paths, result, setting_wanted)
+                if chosen & {"projects", "chats", "sessions", "ghidra_cache"} and manifest.get("projects"):
+                    _import_projects(db, zf, manifest, wanted, path_map, result, background, chosen)
                 db.commit()
             except Exception:
                 db.rollback()

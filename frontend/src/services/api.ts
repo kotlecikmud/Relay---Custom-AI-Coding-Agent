@@ -1,4 +1,4 @@
-import type { ImageAttachment } from '../types';
+import type { DocumentAttachment, ImageAttachment } from '../types';
 
 const API_BASE = '/api';
 
@@ -31,11 +31,13 @@ async function fetchWithTimeout(url: string, ms: number, init: RequestInit = {})
   }
 }
 
+/** Every part of a bundle can be chosen on its own. */
+export const BUNDLE_SECTIONS = ['settings', 'ghidra_config', 'rea_config', 'local_ai_setup', 'api_keys', 'projects', 'chats', 'sessions', 'ghidra_cache'] as const;
+export type BundleSection = (typeof BUNDLE_SECTIONS)[number];
+
 export interface BundleExportOptions {
   passphrase?: string;
-  include_keys: boolean;
-  include_settings: boolean;
-  include_projects: boolean;
+  sections: BundleSection[];
   project_ids?: string[] | null;
   include_files: boolean;
   include_git: boolean;
@@ -130,11 +132,11 @@ export const api = {
   },
 
   // Messages & Tasks
-  async sendMessage(sessionId: string, content: string, images: ImageAttachment[] = []) {
+  async sendMessage(sessionId: string, content: string, images: ImageAttachment[] = [], documents: DocumentAttachment[] = []) {
     const res = await fetch(`${API_BASE}/sessions/${sessionId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content, images }),
+      body: JSON.stringify({ content, images, documents: documents.map((d) => ({ name: d.name, mime: d.mime, data: d.data })) }),
     });
     return parseOrThrow(res);
   },
@@ -419,16 +421,25 @@ export const api = {
     form.append('passphrase', passphrase);
     return parseOrThrow(await fetch(`${API_BASE}/settings/bundle/inspect`, { method: 'POST', body: form }));
   },
+  async getBundleOverview() {
+    return parseOrThrow(await fetch(`${API_BASE}/settings/bundle/overview`));
+  },
+  async getLocalAIConfig() {
+    return parseOrThrow(await fetch(`${API_BASE}/local-ai/config`));
+  },
+  async saveLocalAIConfig(data: { provider?: string; ollama_url?: string; lmstudio_url?: string; model?: string }) {
+    return parseOrThrow(await fetch(`${API_BASE}/local-ai/config`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    }));
+  },
   async importBundle(file: File, opts: {
-    passphrase: string; import_keys: boolean; import_settings: boolean; import_projects: boolean;
+    passphrase: string; sections: BundleSection[];
     apply_machine_paths: boolean; project_indexes: number[] | null; project_paths: Record<number, string>;
   }) {
     const form = new FormData();
     form.append('file', file);
     form.append('passphrase', opts.passphrase);
-    form.append('import_keys', String(opts.import_keys));
-    form.append('import_settings', String(opts.import_settings));
-    form.append('import_projects', String(opts.import_projects));
+    form.append('sections', opts.sections.join(','));
     form.append('apply_machine_paths', String(opts.apply_machine_paths));
     form.append('project_indexes', opts.project_indexes ? opts.project_indexes.join(',') : '');
     form.append('project_paths', JSON.stringify(opts.project_paths));

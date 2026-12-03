@@ -180,10 +180,29 @@ RE_TOOL_DEFINITIONS = [
         },
     ),
 ]
-RE_TOOL_NAMES = {t.name for t in RE_TOOL_DEFINITIONS}
+# ---- documents dropped onto the chat (available whenever the session has any) -------------------------------------
+DOCUMENT_TOOL_DEFINITIONS = [
+    ToolDefinition(
+        name="read_document",
+        description=("Read a document the user dropped onto the chat (TXT / MD / PDF) - by name, from character `start`, up to `length` "
+                     "characters (default 12000, max 40000). The result says whether there is more; call again with a higher start."),
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Document name as shown by list_documents (optional when only one exists)"},
+                "start": {"type": "integer", "description": "Character offset to start at (default 0)"},
+                "length": {"type": "integer", "description": "How many characters to read"},
+            },
+        },
+    ),
+    ToolDefinition(name="list_documents", description="List the documents the user dropped onto the chat with their sizes.",
+                   parameters={"type": "object", "properties": {}}),
+]
+DOCUMENT_TOOL_NAMES = {t.name for t in DOCUMENT_TOOL_DEFINITIONS}
+RE_TOOL_NAMES = {t.name for t in RE_TOOL_DEFINITIONS} | DOCUMENT_TOOL_NAMES
 
 
-def get_tool_definitions(ghidra_enabled: bool = False, re_mode: bool = False, rea_enabled: bool = False):
+def get_tool_definitions(ghidra_enabled: bool = False, re_mode: bool = False, rea_enabled: bool = False, documents: bool = False):
     """Core tools, plus Ghidra tools when enabled, plus the REA gateway tools, plus the reverse-engineering helpers in RE mode."""
     tools = list(TOOL_DEFINITIONS)
     if ghidra_enabled:
@@ -192,6 +211,8 @@ def get_tool_definitions(ghidra_enabled: bool = False, re_mode: bool = False, re
         tools += REA_TOOL_DEFINITIONS
     if re_mode:
         tools += RE_TOOL_DEFINITIONS
+    if documents:
+        tools += DOCUMENT_TOOL_DEFINITIONS
     return tools
 
 
@@ -267,6 +288,10 @@ def describe_tool_call(name: str, args: Dict[str, Any]) -> str:
         return describe_rea_call(name, args)
     if name == "record_finding":
         return f"Recording finding: {str(args.get('key', ''))[:50]}"
+    if name == "read_document":
+        return f"Reading document {str(args.get('name') or '')[:50]}"
+    if name == "list_documents":
+        return "Listing documents"
     if name == "update_plan_step":
         return f"Plan step {args.get('step_number', '?')}: {args.get('status', '')}"
 

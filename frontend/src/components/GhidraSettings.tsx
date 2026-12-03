@@ -82,7 +82,7 @@ export const GhidraSettings: React.FC = () => {
           <h3 className="font-semibold">Ghidra integration</h3>
           <p className="text-sm text-slate-400 mt-1">
             Gives the agent 23 tools to import and analyze binaries, decompile, follow cross-references, rename and annotate, and run any
-            Ghidra script. Reverse-engineering mode requires it. Ghidra runs on the machine that hosts the Relay backend.
+            Ghidra script. Advanced mode uses it (optionally) to analyse binaries. Ghidra runs on the machine that hosts the Relay backend.
           </p>
         </div>
 

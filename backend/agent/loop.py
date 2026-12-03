@@ -29,7 +29,8 @@ from backend.agent.autonomy import (
 )
 from backend.tools.venv import venv_note
 from backend.agent.loop_guard import CallOutcome, LoopGuard, call_signature
-from backend.agent.reverse_engineering import REController, PlanDecision, context_budget_chars
+from backend.agent.advanced import AdvancedController, PlanDecision, context_budget_chars, read_document_tool, list_documents_tool
+from backend.agent.modes import is_advanced
 from backend.ghidra_bridge.manager import load_config as load_ghidra_config
 from backend.ghidra_bridge.tools import GhidraToolRunner
 from backend.rea_bridge.manager import load_config as load_rea_config
@@ -73,7 +74,7 @@ class AgentLoop:
                 logger.exception("Could not stop the running command")
 
     def submit_plan_decision(self, decision: str, comments: str = "", steps: Optional[List[str]] = None) -> bool:
-        """Reverse-engineering mode: the user's answer to the proposed plan. False if no plan is being reviewed."""
+        """Advanced mode: the user's answer to the proposed plan. False if no plan is being reviewed."""
         if not self._awaiting_plan:
             return False
         self._plan_decision = PlanDecision(decision=decision, comments=comments, steps=steps)
@@ -187,7 +188,7 @@ class AgentLoop:
             workspace_path = Path(project.path)
             ghidra_cfg = load_ghidra_config(db)
             rea_cfg = load_rea_config(db)
-            re_mode = (session.mode or "standard") == "reverse_engineering"
+            re_mode = is_advanced(session.mode)      # Advanced mode
             tool_executor = ToolExecutor(
                 workspace_path,
                 ghidra=GhidraToolRunner(project.id, workspace_path, ghidra_cfg) if ghidra_cfg.enabled else None,
@@ -195,12 +196,6 @@ class AgentLoop:
             )
 
             self._tool_executor = tool_executor
-
-            if re_mode and not ghidra_cfg.enabled:
-                await self._fail(db, task, session.id, (
-                    "Reverse-engineering mode needs Ghidra, but the Ghidra integration is not enabled. Open Settings -> Ghidra, enter the "
-                    "Ghidra install folder (and make sure a JDK 21+ and 'pip install pyghidra' are present), enable it, then send the task again."))
-                return
 
             task.status = "Running"
             db.commit()
@@ -320,7 +315,7 @@ class AgentLoop:
             # above" is not always true; on the first repeat the real output is handed back instead of a note that points at nothing.
             lookup_cache: Dict[Any, str] = {}
             dupe_counts: Dict[Any, int] = {}
-            # General no-progress detector (Standard mode; reverse-engineering mode legitimately re-queries the same analysis state).
+            # General no-progress detector (Standard mode; Advanced mode legitimately re-queries the same analysis state).
             guard: Optional[LoopGuard] = None if re_mode else LoopGuard()
 
             # Working memory of what this task has already looked at. Old tool output is shortened by context compaction and weaker
@@ -478,7 +473,29 @@ class AgentLoop:
                 refresh_system()
                 return {"saved": key, "category": category}
 
-            re_ctrl: Optional[REController] = None
+            def session_documents() -> List[Dict[str, Any]]:
+                """Every document dropped onto this chat, oldest first (their text is stored with the messages)."""
+                out: List[Dict[str, Any]] = []
+                for m_ in db.query(MessageModel).filter(MessageModel.session_id == session.id).order_by(MessageModel.created_at.asc()).all():
+                    for d_ in (m_.documents or []):
+                        if isinstance(d_, dict) and d_.get("text") is not None:
+                            out = [x for x in out if x.get("name") != d_.get("name")] + [d_]     # a re-dropped name replaces the old one
+                return out
+
+            async def tool_read_document(args: Dict[str, Any]) -> Dict[str, Any]:
+                return read_document_tool(session_documents(), args)
+
+            async def tool_list_documents(args: Dict[str, Any]) -> Dict[str, Any]:
+                return list_documents_tool(session_documents())
+
+            tool_executor.local_tools["read_document"] = tool_read_document
+            tool_executor.local_tools["list_documents"] = tool_list_documents
+            if not re_mode and session_documents():
+                notes["documents"] = ("The user dropped document(s) onto this chat (" + ", ".join(d_["name"] for d_ in session_documents())
+                                      + "). Read them with read_document(name, start, length) before working; list_documents shows them.")
+                refresh_system()
+
+            re_ctrl: Optional[AdvancedController] = None
             if re_mode:
                 async def re_llm(msgs: List[ChatMessage]) -> str:
                     route = await router.complete(db, msgs, None)
@@ -507,12 +524,13 @@ class AgentLoop:
                     session.re_state = state
                     db.commit()
 
-                re_ctrl = REController(
+                re_ctrl = AdvancedController(
                     session=session, task=task, workspace=workspace_path, llm=re_llm,
                     budget_chars=lambda: context_budget_chars(router.provider_name, router.model),
                     supervised=(session.approval_mode != "Autonomous"), save_state=re_save, post_message=re_post,
                     emit=emit, progress=lambda phase, text: self._progress(session.id, phase, text),
                     wait_decision=self._wait_plan_decision, set_status=re_status, record_steps=re_record_steps,
+                    documents=session_documents, ghidra_enabled=ghidra_cfg.enabled,
                 )
                 tool_executor.local_tools["update_plan_step"] = re_ctrl.update_step
             tool_executor.local_tools["record_finding"] = tool_record_finding
@@ -592,7 +610,8 @@ class AgentLoop:
 
                 # Ask the model. The router picks the API key, retries, hands off to the next key/provider on
                 # quota / rate-limit / outage, and tells us when that happened.
-                tools_now = get_tool_definitions(ghidra_enabled=ghidra_cfg.enabled, re_mode=re_mode, rea_enabled=rea_cfg.enabled)
+                tools_now = get_tool_definitions(ghidra_enabled=ghidra_cfg.enabled, re_mode=re_mode, rea_enabled=rea_cfg.enabled,
+                                                 documents=re_mode or bool(session_documents()))
                 if counters["lockout"] > 0:
                     tools_now = [t for t in tools_now if t.name not in EXPLORE_TOOLS]
                     counters["lockout"] -= 1
@@ -681,7 +700,7 @@ class AgentLoop:
 
                 # Check if plan steps were articulated
                 if re_mode:
-                    pass   # reverse-engineering mode already has its own reviewed plan
+                    pass   # Advanced mode already has its own reviewed plan
                 elif task.iteration == 1 and not task.plan_summary and response.content:
                     extracted_steps = ContextManager.parse_plan_steps(response.content)
                     if extracted_steps:

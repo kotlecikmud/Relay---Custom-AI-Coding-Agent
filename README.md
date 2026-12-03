@@ -161,16 +161,22 @@ Setup: download and unzip Ghidra, install a **full JDK 21+** (a JRE is not enoug
 
 How it works: Ghidra runs in its own worker process (PyGhidra) per Relay project and stays alive between calls, so a decompile takes milliseconds; the Ghidra project lives in `data/ghidra/<project id>` and survives restarts. A hung call or a cancelled task stops the worker, which restarts on the next call. Binaries are imported from the workspace only (`list_dir`/`find_files` hide binaries, so `ghidra_import` takes folders and globs). In Supervised mode `ghidra_run_script` asks for approval; everything else Ghidra-related only changes the Ghidra project. Tested with Ghidra 12.1.3 / PyGhidra 3.2.
 
-### Reverse-engineering mode
+### Advanced mode
 
-Set **Mode -> Reverse engineering** in the session panel (this also turns the step limit off; you can turn it back on). Put the documentation (`.md`) and the binaries (`.exe`, `.dll`, `.sys`, ...) in the project folder and give the task, for example:
+Set **Mode -> Advanced** in the session panel (formerly "Reverse engineering"; this also turns the step limit off, you can turn it back on). It is a framework for large, document-driven work: **building an extensive project from its documentation**, analysing existing source code, and researching binaries with Ghidra / REA (both optional).
 
-> Read `docs/scanner.md`. Use Ghidra to find out how `bin/*.dll` communicate with and control the scanner over FireWire (originally used on Windows 2000), then reverse-engineer them into an architecture that can be implemented as a Python application.
+**Give it the documentation by dropping a TXT, MD or PDF file onto the chat** (or use the attach button). Relay does *not* search the repository for markdown files. The text is extracted on the server and stored with the message; the agent can re-read any part later through the `read_document` tool. Examples:
 
-1. **Read.** The documentation named in the request (otherwise the workspace's `.md` files) is read in **one request** when it fits the model's context; otherwise it is chunked by headings, condensed into notes, and then planned from the notes.
-2. **Plan.** The model writes a digest of the documentation and a numbered plan.
+> *(drop `spec.pdf`)* Build the service described in the specification, in Python with tests.
+
+> *(drop `scanner.md`)* Use Ghidra to find out how `bin/*.dll` control the scanner over FireWire, then design a Python implementation.
+
+1. **Read.** The dropped documents are read in **one request** when they fit the model's context; otherwise they are chunked by headings, condensed into notes, and planned from the notes.
+2. **Plan.** The model writes a digest and a numbered plan sized to the project (up to ~40 steps): skeleton, interfaces, one step per module, integration, tests, docs, final review against the requirements. When binaries are present, Ghidra triage steps are added.
 3. **Review.** *Supervised:* the plan appears as a card where you can edit, delete or add steps, comment for a revised plan, approve, or cancel; nothing runs before approval. *Autonomous:* the plan is shown and execution starts immediately.
-4. **Work.** The agent follows the plan with the Ghidra tools, marks steps in progress/done, stores durable findings (`record_finding`, kept in the prompt even after old messages are dropped) and writes `analysis/NOTES.md`, `analysis/PROTOCOL.md`, `analysis/ARCHITECTURE.md` and the Python skeleton the plan calls for. Send `/replan` (or name a new `.md`) to re-plan.
+4. **Work.** The agent follows the plan with the workspace tools (+ Ghidra / REA when enabled), marks steps in progress/done and stores durable findings (`record_finding`, kept in the prompt even after old messages are dropped). Send `/replan` (or drop a new document) to re-plan.
+
+Old sessions created in "Reverse engineering" mode are converted to Advanced automatically.
 
 For local models use `OLLAMA_NUM_CTX=32768` here. The plan, digest and findings occupy part of the context on every step.
 
@@ -181,3 +187,12 @@ Run backend unit, provider, git, and end-to-end tests:
 pytest
 ```
 The tests that drive a real Ghidra are skipped unless `GHIDRA_INSTALL_DIR` is set (and a JDK, `pyghidra` and `gcc` are present).
+
+
+### Rate-limit delay (one setting per API key)
+
+Each key has **one** delay value and an *auto* switch. Typing a new number replaces the delay in use; in auto mode it also clears the learned samples, so learning restarts from that number. Switching to auto learns from the saved number; switching to manual freezes the delay currently in use.
+
+### Export / import (everything configurable)
+
+**Settings -> Bundle** exports one `.zip` in which every part is optional, on export and on import: *settings, Ghidra configuration, REA configuration, Local AI setup, API keys, projects (+ files), chats, sessions, Ghidra cache*. API keys are encrypted with a passphrase. Chats (messages with attached images and dropped documents) and sessions (provider/model/mode, step limits, Advanced plan, tasks, usage) can be moved separately. Version-1 bundles still import.

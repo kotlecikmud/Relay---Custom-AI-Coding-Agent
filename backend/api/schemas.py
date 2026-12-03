@@ -43,8 +43,10 @@ class ProviderAccountCreateRequest(BaseModel):
     default_model: Optional[str] = None
     priority_order: Optional[int] = 0
     enabled: bool = True
-    # Optional manual pacing (seconds between calls). Leave empty to let the app learn it.
+    # The one pacing setting: seconds between calls on this key. Leave empty for the default (2 s).
     rate_limit_delay_seconds: Optional[float] = None
+    # False / omitted = the app keeps learning the delay starting from that value; True = the value stays fixed.
+    rate_limit_delay_manual: Optional[bool] = None
 
 class ProviderAccountUpdateRequest(BaseModel):
     label: Optional[str] = None
@@ -53,10 +55,10 @@ class ProviderAccountUpdateRequest(BaseModel):
     default_model: Optional[str] = None
     priority_order: Optional[int] = None
     enabled: Optional[bool] = None
-    # Seconds between two calls on this key. A number switches the key to MANUAL pacing; the app stops learning for it.
+    # The one pacing setting: seconds between two calls on this key. In automatic mode a new value replaces the one in use and
+    # clears the learned samples (learning restarts from it); in manual mode it is the fixed delay. The mode does not change.
     rate_limit_delay_seconds: Optional[float] = None
-    # False = back to automatic (learned) pacing; True = keep/enable manual pacing. When switching back to automatic,
-    # rate_limit_delay_seconds (if given) is the value the learning restarts from.
+    # False = automatic (learn, starting from the saved value); True = fixed. Omitted = mode unchanged.
     rate_limit_delay_manual: Optional[bool] = None
 
 
@@ -77,8 +79,8 @@ class SessionCreateRequest(BaseModel):
     provider: Optional[str] = "mock"
     model: Optional[str] = "mock-model"
     approval_mode: Optional[str] = "Supervised"
-    mode: Optional[str] = "standard"            # "standard" | "reverse_engineering"
-    unlimited_steps: Optional[bool] = None      # None = default (on for reverse_engineering, off otherwise)
+    mode: Optional[str] = "standard"            # "standard" | "advanced" (the old "reverse_engineering" is accepted)
+    unlimited_steps: Optional[bool] = None      # None = default (on for advanced, off otherwise)
     step_limit: Optional[int] = None            # custom number of steps; None / 0 = the default from Settings (else 60)
 
 class SessionUpdateRequest(BaseModel):
@@ -100,9 +102,16 @@ class ImageIn(BaseModel):
     data: str                      # base64 (a "data:image/png;base64," prefix is tolerated)
     name: Optional[str] = None
 
+class DocumentIn(BaseModel):
+    name: str
+    mime: Optional[str] = None
+    data: str                      # base64 of the TXT / MD / PDF file
+
+
 class MessageSendRequest(BaseModel):
     content: str = ""
     images: Optional[List[ImageIn]] = None
+    documents: Optional[List[DocumentIn]] = None
 
 class TaskApprovalRequest(BaseModel):
     decision: str # "approved", "rejected", "cancelled"

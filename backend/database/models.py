@@ -58,7 +58,8 @@ class Session(Base):
     # Supervised, Autonomous, Custom
     approval_mode = Column(String(50), default="Supervised")
     custom_approval_rules = Column(JSON, default=dict)
-    # "standard" | "reverse_engineering" (documentation -> plan -> Ghidra research -> Python design)
+    # "standard" | "advanced" (documentation -> reviewed plan -> project framework / Ghidra + REA research / source analysis).
+    # Older databases hold "reverse_engineering"; init_db() renames it.
     mode = Column(String(32), default="standard")
     # True = no step limit (the 60-step budget and its two +30 auto-extensions are not applied)
     unlimited_steps = Column(Boolean, default=False)
@@ -87,6 +88,8 @@ class Message(Base):
     tool_calls = Column(JSON, nullable=True)
     # Pictures attached to a user message: [{"mime": "image/png", "data": "<base64>", "name": "shot.png"}]
     images = Column(JSON, nullable=True)
+    # Documents dropped onto the chat (TXT / MD / PDF): [{"name": "spec.pdf", "kind": "pdf", "text": "<extracted>", "chars": 1234, "pages": 7}]
+    documents = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=get_utc_now)
 
     session = relationship("Session", back_populates="messages")
@@ -291,6 +294,7 @@ _ADDED_COLUMNS = [
     ("sessions", "step_limit", "INTEGER"),
     ("sessions", "re_state", "JSON"),
     ("messages", "images", "JSON"),
+    ("messages", "documents", "JSON"),
     ("usage_records", "account_id", "VARCHAR"),
     ("provider_accounts", "limits_info", "JSON"),
     ("provider_accounts", "rate_limit_delay_seconds", "FLOAT"),
@@ -312,6 +316,9 @@ def _ensure_columns():
             continue
         with engine.begin() as conn:
             conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+    if "sessions" in tables:
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE sessions SET mode = 'advanced' WHERE mode = 'reverse_engineering'"))
     if "usage_records" in tables:
         with engine.begin() as conn:
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_usage_records_account_id ON usage_records (account_id)"))

@@ -77,9 +77,9 @@ export const StepLimitField: React.FC<{ session: Session; onUpdated: (s: Session
 };
 
 /**
- * Seconds between two calls on the active API key, editable right in the chat header. Saved 660 ms after the last keystroke
- * and effective immediately for the next call. Typing a number switches the key to manual; clearing the field (or "auto")
- * returns to the learned value.
+ * The one rate-limit delay of the active API key, editable right in the chat header: a number of seconds plus an "auto" switch.
+ * The number is saved 660 ms after the last keystroke and replaces the delay in use (in automatic mode it also clears the learned
+ * samples, so learning restarts from it). The switch turns learning on (starting from the saved number) or off (freezing it).
  */
 export const RateDelayField: React.FC<{ account: ProviderAccountInfo; onSaved: () => void }> = ({ account, onSaved }) => {
   const manual = !!account.rate_limit_delay_manual;
@@ -93,36 +93,37 @@ export const RateDelayField: React.FC<{ account: ProviderAccountInfo; onSaved: (
   const field = useAutosave(
     numberText(shownValue),
     async (text) => {
-      const body = text.trim() === '' ? { rate_limit_delay_manual: false } : { rate_limit_delay_seconds: parse(text) };
-      await api.updateFallbackAccount(account.id, body);
+      await api.updateFallbackAccount(account.id, { rate_limit_delay_seconds: parse(text)! });
       onSaved();
     },
-    (text) => text.trim() === '' || parse(text) !== null,
+    (text) => parse(text) !== null,
   );
+
+  const toggle = async () => {
+    try {
+      // sending the text of the box too means "start from what is shown" when switching
+      const n = parse(field.text);
+      await api.updateFallbackAccount(account.id, { rate_limit_delay_manual: !manual, ...(n !== null && n !== shownValue ? { rate_limit_delay_seconds: n } : {}) });
+      onSaved();
+    } catch { /* the field keeps showing the saved state */ }
+  };
 
   return (
     <div className="flex items-center justify-between gap-2">
       <span className="text-[10px] text-slate-500" title="Minimum seconds between calls on this API key">Rate-limit delay</span>
       <div className="flex items-center gap-1.5">
         <Hint status={field.status} error={field.error} />
-        {manual && field.status === 'idle' && (
-          <button
-            type="button"
-            onClick={() => api.updateFallbackAccount(account.id, { rate_limit_delay_manual: false }).then(onSaved).catch(() => {})}
-            className="text-[9px] text-indigo-400 hover:text-indigo-300 underline decoration-dotted"
-            title="Stop using the manual value and let the app learn the delay again"
-          >
-            manual · use auto
-          </button>
-        )}
-        {!manual && field.status === 'idle' && <span className="text-[9px] text-slate-500" title="Learned automatically; type a number to set it by hand">auto</span>}
+        <label className="flex items-center gap-1 text-[9px] text-slate-500 cursor-pointer select-none" title="Learn the delay automatically, starting from the saved number">
+          <input type="checkbox" checked={!manual} onChange={() => void toggle()} className="accent-indigo-500 w-3 h-3" />
+          auto
+        </label>
         <input
           value={field.text}
           onChange={(e) => field.setText(e.target.value)}
           onBlur={() => void field.flush()}
           onKeyDown={(e) => { if (e.key === 'Enter') void field.flush(); }}
           inputMode="decimal"
-          title="Seconds (0-60). Saved automatically; empty = automatic."
+          title="Seconds (0-60). Saved automatically and used from the next call on."
           className={`w-14 bg-slate-900 border rounded px-1.5 py-0.5 text-right text-[11px] font-mono text-slate-200 focus:outline-none focus:border-indigo-500 ${field.status === 'invalid' ? 'border-red-500/60' : 'border-slate-800'}`}
         />
         <span className="text-[10px] text-slate-500">s</span>

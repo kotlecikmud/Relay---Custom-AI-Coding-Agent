@@ -49,7 +49,7 @@ interface AppState {
   addMessage: (msg: Message) => void;
   setActiveTask: (task: Task | null) => void;
   setPendingApproval: (approval: any | null) => void;
-  /** Reverse-engineering plan: under review (reviewing = true) or being worked through */
+  /** Advanced-mode plan: under review (reviewing = true) or being worked through */
   plan: PlanReview | null;
   setPlan: (plan: PlanReview | null) => void;
   updatePlanStep: (stepNumber: number, status: string, note?: string) => void;

@@ -49,8 +49,8 @@ export const SettingsView: React.FC = () => {
   const [editKey, setEditKey] = useState<string>('');
   const [editBaseUrl, setEditBaseUrl] = useState<string>('');
   const [editModel, setEditModel] = useState<string>('');
-  const [editRate, setEditRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '' });
-  const [newAccRate, setNewAccRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '' });
+  const [editRate, setEditRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '2' });
+  const [newAccRate, setNewAccRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '2' });
   // Gemini model suggestions (curated list first, replaced by live discovery results)
   const [geminiModels, setGeminiModels] = useState<{ name: string; status: string; note: string }[]>([]);
   const [groqModels, setGroqModels] = useState<{ name: string; status: string; note: string }[]>([]);
@@ -266,24 +266,26 @@ export const SettingsView: React.FC = () => {
     setEditKey('');
     setEditBaseUrl(acc.base_url || '');
     setEditModel(acc.default_model || '');
-    setEditRate(acc.rate_limit_delay_manual
-      ? { mode: 'manual', seconds: String(acc.rate_limit_delay_seconds ?? '') }
-      : { mode: 'auto', seconds: '' });
+    // one value: the fixed delay (manual) or the delay in use right now (automatic)
+    const shown = acc.rate_limit_delay_manual ? acc.rate_limit_delay_seconds : acc.rate_limit_delay_current ?? acc.rate_limit_delay_seconds;
+    setEditRate({ mode: acc.rate_limit_delay_manual ? 'manual' : 'auto', seconds: String(shown ?? 2) });
   };
 
   const handleEditAccountSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingAccount) return;
     const delay = parseDelay(editRate.seconds);
-    if (editRate.mode === 'manual' && delay === null) {
-      alert('Rate limit: enter a number of seconds between 0 and 60, or switch to Automatic.');
+    if (delay === null) {
+      alert('Rate-limit delay: enter a number of seconds between 0 and 60.');
       return;
     }
     try {
       setStatusMsg({ type: 'success', text: 'Saving...' });
       const rate: Record<string, any> = {};
-      if (editRate.mode === 'manual') rate.rate_limit_delay_seconds = delay;
-      else if (editingAccount.rate_limit_delay_manual) rate.rate_limit_delay_manual = false;   // back to learning
+      const wasManual = !!editingAccount.rate_limit_delay_manual;
+      const before = wasManual ? editingAccount.rate_limit_delay_seconds : editingAccount.rate_limit_delay_current ?? editingAccount.rate_limit_delay_seconds;
+      if (delay !== before) rate.rate_limit_delay_seconds = delay;          // a new number overrides the current setting
+      if ((editRate.mode === 'manual') !== wasManual) rate.rate_limit_delay_manual = editRate.mode === 'manual';
       const res = await api.updateFallbackAccount(editingAccount.id, {
         label: editLabel.trim() || undefined,
         api_key: editKey.trim() || undefined,
@@ -302,8 +304,8 @@ export const SettingsView: React.FC = () => {
   const handleAddAccountSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const newDelay = parseDelay(newAccRate.seconds);
-    if (newAccRate.mode === 'manual' && newDelay === null) {
-      alert('Rate limit: enter a number of seconds between 0 and 60, or switch to Automatic.');
+    if (newDelay === null) {
+      alert('Rate-limit delay: enter a number of seconds between 0 and 60.');
       return;
     }
     try {
@@ -316,9 +318,10 @@ export const SettingsView: React.FC = () => {
         default_model: newAccModel.trim() || undefined,
         priority_order: fallbackAccounts.length,
         enabled: true,
-        ...(newAccRate.mode === 'manual' ? { rate_limit_delay_seconds: newDelay } : {}),
+        rate_limit_delay_seconds: newDelay,
+        rate_limit_delay_manual: newAccRate.mode === 'manual',
       });
-      setNewAccRate({ mode: 'auto', seconds: '' });
+      setNewAccRate({ mode: 'auto', seconds: '2' });
       setShowAddAccountModal(false);
       setNewAccLabel('');
       setNewAccKey('');
@@ -1009,10 +1012,8 @@ export const SettingsView: React.FC = () => {
                 value={editRate}
                 onChange={setEditRate}
                 info={{
-                  limit: editingAccount.rate_limit_delay_seconds,
                   current: editingAccount.rate_limit_delay_current,
                   samples: editingAccount.rate_limit_samples,
-                  wasManual: editingAccount.rate_limit_delay_manual,
                 }}
               />
 
