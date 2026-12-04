@@ -3,6 +3,32 @@
   "unreleased": [],
   "entries": [
     {
+      "version": "2.1.0",
+      "date": "2026-12-04",
+      "changes": [
+        {
+          "type": "changed",
+          "en": "-",
+          "pl": "-"
+        }
+      ]
+    },
+    {
+      "version": "2.0.0",
+      "date": "2026-12-04",
+      "title": {
+        "en": "Initial release",
+        "pl": "Pierwsza edycja"
+      },
+      "changes": [
+        {
+          "type": "added",
+          "en": "init?",
+          "pl": "init?"
+        }
+      ]
+    },
+    {
       "version": "1.1.0",
       "date": "2026-12-03",
       "title": {

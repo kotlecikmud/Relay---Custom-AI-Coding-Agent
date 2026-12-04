@@ -36,6 +36,12 @@ DEV_ONLY_PREFIXES = (".github/",)
 DEV_ONLY_FILES = ("upload.bat",)
 
 
+def write_lf(path: Path, text: str) -> None:
+    """Always LF: on Windows Path.write_text would turn LF into CRLF, which breaks tag names / hashes in CI."""
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+
+
 def die(msg: str, code: int = 1):
     print(f"ERROR: {msg}", file=sys.stderr)
     sys.exit(code)
@@ -43,15 +49,15 @@ def die(msg: str, code: int = 1):
 
 # ------------------------------------------------------------------------------------ version files
 def write_version_files(new: str) -> None:
-    (ROOT / "VERSION").write_text(new + "\n", encoding="utf-8")
+    write_lf(ROOT / "VERSION", new + "\n")
     pp = ROOT / "pyproject.toml"
     if pp.is_file():
         text = pp.read_text(encoding="utf-8")
-        pp.write_text(re.sub(r'(?m)^version\s*=\s*"[^"]*"', f'version = "{new}"', text, count=1), encoding="utf-8")
+        write_lf(pp, re.sub(r'(?m)^version\s*=\s*"[^"]*"', f'version = "{new}"', text, count=1))
     pj = ROOT / "frontend" / "package.json"
     if pj.is_file():
         text = pj.read_text(encoding="utf-8")
-        pj.write_text(re.sub(r'("version"\s*:\s*)"[^"]*"', rf'\g<1>"{new}"', text, count=1), encoding="utf-8")
+        write_lf(pj, re.sub(r'("version"\s*:\s*)"[^"]*"', rf'\g<1>"{new}"', text, count=1))
 
 
 def read_declared_versions() -> dict:
@@ -97,7 +103,7 @@ def do_bump(kind: str, title_en: str = "", title_pl: str = "") -> str:
     if problems:
         die("Changelog is invalid:\n  - " + "\n  - ".join(problems))
     cl.save(data, ROOT)
-    (ROOT / "CHANGELOG.md").write_text(cl.render_markdown(data), encoding="utf-8")
+    write_lf(ROOT / "CHANGELOG.md", cl.render_markdown(data))
     write_version_files(new)
     print(f"Version {current} -> {new}")
     return new
@@ -175,7 +181,7 @@ def cmd_validate(_a):
 
 
 def cmd_render(_a):
-    (ROOT / "CHANGELOG.md").write_text(cl.render_markdown(cl.load(ROOT)), encoding="utf-8")
+    write_lf(ROOT / "CHANGELOG.md", cl.render_markdown(cl.load(ROOT)))
     print("CHANGELOG.md written")
 
 
@@ -223,7 +229,7 @@ def cmd_build_release(a):
         dest = out / path
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(content)
-    (out / mf.MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    write_lf(out / mf.MANIFEST_NAME, json.dumps(manifest, indent=2) + "\n")
     print(f"release tree for {version}: {len(files)} files + {mf.MANIFEST_NAME} -> {out}")
 
 

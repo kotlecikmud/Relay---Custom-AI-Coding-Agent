@@ -51,7 +51,8 @@ def load(root: Optional[Path] = None) -> Dict[str, Any]:
 
 
 def save(data: Dict[str, Any], root: Optional[Path] = None) -> None:
-    path_for(root).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    with open(path_for(root), "w", encoding="utf-8", newline="\n") as fh:   # always LF, also on Windows
+        fh.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def validate(data: Dict[str, Any], current_version: Optional[str] = None) -> List[str]:
