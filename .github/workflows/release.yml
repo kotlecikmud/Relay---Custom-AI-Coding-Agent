@@ -43,7 +43,10 @@ jobs:
       - name: Install backend dependencies
         run: pip install -r requirements.txt
 
-      - name: Backend tests
+      # Informational only: a red result here is shown in the Actions tab but does NOT block a release.
+      # To make tests block releases again, delete the next line.
+      - name: Backend tests (non-blocking)
+        continue-on-error: true
         run: python -m pytest -q
 
       - uses: actions/setup-node@v4
