@@ -1,4 +1,5 @@
 import type { DocumentAttachment, ImageAttachment } from '../types';
+import type { CheckResult, UpdateStatus, WhatsNew, UpdateError } from '../types/updates';
 
 const API_BASE = '/api';
 
@@ -31,6 +32,44 @@ async function fetchWithTimeout(url: string, ms: number, init: RequestInit = {})
   }
 }
 
+/** Error from the update API: carries the stable `code` the UI translates. */
+export class UpdateApiError extends Error {
+  code: string;
+  info: UpdateError;
+  constructor(info: UpdateError) {
+    super(info.message || info.code);
+    this.code = info.code;
+    this.info = info;
+  }
+}
+
+async function updatesCall<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/updates${path}`, init);
+  } catch {
+    throw new UpdateApiError({ code: 'offline', message: 'Server not reachable' });
+  }
+  if (!res.ok) {
+    let info: UpdateError = { code: 'generic', message: res.statusText };
+    try {
+      const body = await res.json();
+      if (body?.detail && typeof body.detail === 'object') info = body.detail;
+      else if (typeof body?.detail === 'string') info = { code: 'generic', message: body.detail };
+    } catch {
+      /* no JSON body */
+    }
+    throw new UpdateApiError(info);
+  }
+  return res.json();
+}
+
+const jsonPost = (body?: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
 /** Every part of a bundle can be chosen on its own. */
 export const BUNDLE_SECTIONS = ['settings', 'ghidra_config', 'rea_config', 'local_ai_setup', 'api_keys', 'projects', 'chats', 'sessions', 'ghidra_cache'] as const;
 export type BundleSection = (typeof BUNDLE_SECTIONS)[number];
@@ -44,6 +83,21 @@ export interface BundleExportOptions {
 }
 
 export const api = {
+  // Updates
+  getUpdateStatus: () => updatesCall<UpdateStatus>('/status'),
+  checkForUpdates: () => updatesCall<CheckResult>('/check?force=true', jsonPost()),
+  installUpdate: (expected_sha?: string, force = false) =>
+    updatesCall<{ pending: unknown; restarting: boolean; manual_restart_required: boolean }>('/install', jsonPost({ expected_sha, force })),
+  setUpdatePrefs: (prefs: { auto_check?: boolean }) =>
+    updatesCall<UpdateStatus>('/prefs', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(prefs) }),
+  getWhatsNew: () => updatesCall<WhatsNew>('/whats-new'),
+  ackWhatsNew: () => updatesCall<{ ok: boolean }>('/whats-new/ack', jsonPost()),
+  dismissUpdateResult: () => updatesCall<{ ok: boolean }>('/dismiss-result', jsonPost()),
+  async getHealth(): Promise<{ status: string; version: string }> {
+    const res = await fetch(`${API_BASE}/health`);
+    return res.json();
+  },
+
   // Projects
   async getProjects() {
     const res = await fetch(`${API_BASE}/projects`);

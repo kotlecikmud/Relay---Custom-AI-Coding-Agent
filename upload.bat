@@ -1,7 +1,14 @@
-
 @echo off
 setlocal EnableDelayedExpansion
-title GitHub Upload
+cd /d "%~dp0"
+title GitHub Upload (dev branch)
+
+REM ==========================================================================
+REM  Developer upload.  Everything goes to the `dev` branch.
+REM  If you mark the upload as a release, GitHub Actions tests it and publishes
+REM  it to the `release` branch - that is the branch users' installations follow
+REM  and update from automatically. Never push to `release` by hand.
+REM ==========================================================================
 
 echo.
 echo ====================================
@@ -25,6 +32,32 @@ if not defined BRANCH (
     goto error
 )
 
+if /i "!BRANCH!"=="release" (
+    echo ERROR: You are on the 'release' branch. It is written only by GitHub Actions.
+    echo Switch to the dev branch:  git switch dev
+    goto error
+)
+
+REM Uploads always go to dev
+if /i not "!BRANCH!"=="dev" (
+    echo You are on '!BRANCH!' - uploads always go to the 'dev' branch.
+    git show-ref --verify --quiet refs/heads/dev
+    if errorlevel 1 (
+        echo Creating branch 'dev' from '!BRANCH!'...
+        git switch -c dev
+    ) else (
+        git merge-base --is-ancestor HEAD dev
+        if errorlevel 1 (
+            echo ERROR: '!BRANCH!' has commits that are not in 'dev'. Merge them first:
+            echo    git switch dev ^&^& git merge !BRANCH!
+            goto error
+        )
+        git switch dev
+    )
+    if errorlevel 1 goto error
+    set "BRANCH=dev"
+)
+
 echo Current branch: !BRANCH!
 echo.
 
@@ -36,7 +69,20 @@ if errorlevel 1 (
     if errorlevel 1 goto error
 )
 
+REM Python for the release tool (project venv if present)
+set "PY=python"
+if exist "venv\Scripts\python.exe" set "PY=venv\Scripts\python.exe"
+
+REM Release preparation: asks whether this is a release and collects changelog lines (English + Polish)
+set "OLDVER=0.0.0"
+if exist VERSION set /p OLDVER=<VERSION
+"!PY!" scripts\release.py interactive
+if errorlevel 1 goto error
+set "NEWVER=!OLDVER!"
+if exist VERSION set /p NEWVER=<VERSION
+
 REM Stage changes
+echo.
 echo Staging changes...
 git add .
 if errorlevel 1 goto error
@@ -51,10 +97,12 @@ if errorlevel 1 (
     echo.
 
     set "COMMIT_MSG="
-    set /p "COMMIT_MSG=Enter commit message: "
+    set "DEFAULT_MSG=Update project"
+    if not "!NEWVER!"=="!OLDVER!" set "DEFAULT_MSG=Release v!NEWVER!"
+    set /p "COMMIT_MSG=Enter commit message [!DEFAULT_MSG!]: "
 
     REM Use default message if input is empty
-    if not defined COMMIT_MSG set "COMMIT_MSG=Update project"
+    if not defined COMMIT_MSG set "COMMIT_MSG=!DEFAULT_MSG!"
 
     echo.
     echo Creating commit: !COMMIT_MSG!
@@ -66,7 +114,7 @@ if errorlevel 1 (
     echo No changes to commit.
 )
 
-REM Push current branch
+REM Push dev
 echo.
 echo Pushing branch !BRANCH! to GitHub...
 
@@ -77,6 +125,16 @@ echo.
 echo ====================================
 echo           UPLOAD FINISHED
 echo ====================================
+if not "!NEWVER!"=="!OLDVER!" (
+    echo.
+    echo  Release v!NEWVER! was pushed to dev.
+    echo  GitHub Actions now tests it and publishes it to the 'release' branch;
+    echo  users get an update notification within a few hours.
+    echo  Progress: https://github.com/kotlecikmud/Relay---Custom-AI-Coding-Agent/actions
+) else (
+    echo.
+    echo  Uploaded to dev only - users are not affected.
+)
 echo.
 pause
 exit /b 0

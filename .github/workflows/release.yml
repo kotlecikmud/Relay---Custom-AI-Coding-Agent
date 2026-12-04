@@ -1,0 +1,120 @@
+# Dev branch -> tests -> (if VERSION is new) publish to the `release` branch that end users follow.
+#
+#   developer: upload.bat  ->  push to `dev`
+#   this workflow:  validate + test  ->  build release tree + update-manifest.json  ->  commit to `release`, tag vX.Y.Z, GitHub Release
+#   user app:       sees the new commit on `release`, verifies SHA + manifest, backs up its config, applies, health-checks
+#
+# One-time repository setup (Settings):
+#   * Branches: protect `release` -> restrict who can push (nobody except GitHub Actions); no force pushes.
+#   * Actions -> General -> Workflow permissions: "Read and write permissions".
+name: Release
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      publish: ${{ steps.ver.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Validate version + changelog
+        run: python scripts/release.py validate
+
+      - name: Install backend dependencies
+        run: pip install -r requirements.txt
+
+      - name: Backend tests
+        run: python -m pytest -q
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Frontend type-check + build
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Is this version already released?
+        id: ver
+        run: |
+          V="$(cat VERSION)"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null 2>&1; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "v$V is already released - dev branch updated only."
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: test
+    if: needs.test.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+
+      - name: Build release tree (+ update-manifest.json)
+        working-directory: src
+        run: python scripts/release.py build-release --out "$GITHUB_WORKSPACE/out" --source-sha "$GITHUB_SHA"
+
+      - name: Commit to the release branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git init -q rel
+          cd rel
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config core.autocrlf false
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads origin release >/dev/null 2>&1; then
+            git fetch -q origin release
+            git checkout -q -B release FETCH_HEAD
+          else
+            git checkout -q --orphan release
+          fi
+          # Replace the whole tree with the freshly built one (so deleted files disappear for users too)
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$GITHUB_WORKSPACE/out/." .
+          git add -A
+          git commit -q -m "Release v${VERSION}" -m "Built from dev ${GITHUB_SHA}"
+          git tag -a "v${VERSION}" -m "Relay ${VERSION}"
+          git push origin release "v${VERSION}"
+          echo "Published v${VERSION} -> release @ $(git rev-parse HEAD)"
+
+      - name: GitHub Release (release notes from CHANGELOG.json)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: src
+        run: |
+          { python scripts/release.py notes --lang en; echo; echo "---"; echo; python scripts/release.py notes --lang pl; } > "$RUNNER_TEMP/notes.md"
+          gh release create "v${VERSION}" --verify-tag --title "Relay ${VERSION}" --notes-file "$RUNNER_TEMP/notes.md"

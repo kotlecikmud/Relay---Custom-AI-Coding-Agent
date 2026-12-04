@@ -9,6 +9,7 @@ REM   start.bat build    build the frontend, then serve everything on port 8000
 REM   start.bat clean    delete frontend\node_modules, reinstall it, then start in dev mode
 REM
 REM Installs whatever is missing: venv, Python packages, Node.js, frontend packages.
+REM The server runs under scripts\run_server.py, which also applies updates (Settings -> Updates).
 
 set VENV_DIR=venv
 set VENV_PYTHON=%VENV_DIR%\Scripts\python.exe
@@ -91,7 +92,7 @@ if /i "%~1"=="build" goto build
 
 :dev
 echo Starting backend...
-start "AI Agent - Backend" cmd /k ""%VENV_PYTHON%" -m backend.main"
+start "AI Agent - Backend" cmd /k ""%VENV_PYTHON%" scripts\run_server.py"
 
 echo Waiting for the backend to accept connections...
 powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 90;$i++){ try { Invoke-WebRequest 'http://127.0.0.1:8000/openapi.json' -UseBasicParsing -TimeoutSec 2 | Out-Null; $ok=$true; break } catch { Start-Sleep 1 } }; if($ok){exit 0}else{exit 1}"
@@ -132,6 +133,6 @@ REM Open the browser a few seconds after the server starts
 start "" /min powershell -NoProfile -Command "for($i=0;$i -lt 90;$i++){ try { Invoke-WebRequest 'http://127.0.0.1:8000/openapi.json' -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep 1 } }; Start-Process 'http://127.0.0.1:8000'"
 
 echo Starting backend on http://127.0.0.1:8000 - close this window to stop.
-"%VENV_PYTHON%" -m backend.main
+"%VENV_PYTHON%" scripts\run_server.py
 
 pause

@@ -7,6 +7,10 @@ import { GhidraSettings } from '../components/GhidraSettings';
 import { ReaSettings } from '../components/ReaSettings';
 import { BundleSettings } from '../components/BundleSettings';
 import { StepLimitSettings } from '../components/StepLimitSettings';
+import { UpdatesSettings } from '../components/UpdatesSettings';
+import { LanguageCard } from '../components/LanguageSwitch';
+import { useI18n } from '../i18n';
+import { useUpdateStore } from '../stores/useUpdateStore';
 import { RateLimitField, parseDelay, type RateLimitValue } from '../components/RateLimitField';
 import {
   Check,
@@ -21,8 +25,14 @@ import {
   CheckCircle,
 } from 'lucide-react';
 
+type SettingsTab = 'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra' | 'rea' | 'bundle' | 'updates';
+
 export const SettingsView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra' | 'rea' | 'bundle'>('queue');
+  const { t } = useI18n();
+  const requestedTab = useUpdateStore((s) => s.settingsTab);
+  const clearRequestedTab = useUpdateStore((s) => s.setSettingsTab);
+  const [activeTab, setActiveTab] = useState<SettingsTab>((requestedTab as SettingsTab) || 'queue');
+  useEffect(() => { if (requestedTab) clearRequestedTab(null); }, [requestedTab, clearRequestedTab]);
 
   // Workspaces Directory State
   const [currentWorkspacesDir, setCurrentWorkspacesDir] = useState<string>('');
@@ -381,14 +391,14 @@ export const SettingsView: React.FC = () => {
         )}
 
         {/* Navigation Tabs */}
-        <div className="flex gap-4 border-b border-slate-800 pb-3">
+        <div className="flex flex-wrap gap-x-4 gap-y-2 border-b border-slate-800 pb-3">
           <button
             onClick={() => setActiveTab('queue')}
             className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
               activeTab === 'queue' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Global Fallback Queue ({fallbackAccounts.length})
+            {t('settings.tab.queue')} ({fallbackAccounts.length})
           </button>
           <button
             onClick={() => setActiveTab('local-ai')}
@@ -396,7 +406,7 @@ export const SettingsView: React.FC = () => {
               activeTab === 'local-ai' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Local AI Setup
+            {t('settings.tab.localAi')}
           </button>
           <button
             onClick={() => setActiveTab('ghidra')}
@@ -420,7 +430,7 @@ export const SettingsView: React.FC = () => {
               activeTab === 'workspaces' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Workspaces Directory
+            {t('settings.tab.workspaces')}
           </button>
           <button
             onClick={() => setActiveTab('bundle')}
@@ -428,7 +438,7 @@ export const SettingsView: React.FC = () => {
               activeTab === 'bundle' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Export / Import
+            {t('settings.tab.bundle')}
           </button>
           <button
             onClick={() => setActiveTab('prompt')}
@@ -436,9 +446,19 @@ export const SettingsView: React.FC = () => {
               activeTab === 'prompt' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            Agent Prompt & Rules
+            {t('settings.tab.prompt')}
+          </button>
+          <button
+            onClick={() => setActiveTab('updates')}
+            className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
+              activeTab === 'updates' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            {t('settings.tab.updates')}
           </button>
         </div>
+
+        <LanguageCard />
 
         {/* Tab 1: Global Fallback Queue */}
         {activeTab === 'queue' && (
@@ -624,6 +644,7 @@ export const SettingsView: React.FC = () => {
         {activeTab === 'ghidra' && <GhidraSettings />}
         {activeTab === 'rea' && <ReaSettings />}
         {activeTab === 'bundle' && <BundleSettings />}
+        {activeTab === 'updates' && <UpdatesSettings />}
 
         {/* Tab 2: Workspaces Directory */}
         {activeTab === 'workspaces' && (

@@ -53,6 +53,42 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 Open your browser at `http://localhost:8000`.
 
+## Updates, versions and releases
+
+Relay updates itself from GitHub. Two branches, one rule: **developers push to `dev`, users follow `release`.**
+
+```
+developer ── upload.bat ──> dev ── GitHub Actions: validate, test, build ──> release (+ update-manifest.json, tag vX.Y.Z)
+user's Relay ── checks `release` every few hours ── banner "Relay X.Y.Z is available" ── Install ── restart ── "What's new"
+```
+
+### For users
+- Install: `git clone --branch release https://github.com/kotlecikmud/Relay---Custom-AI-Coding-Agent.git`, then `setup.bat` and `start.bat`.
+  An existing clone on another branch is switched to `release` by `setup.bat`.
+- A banner appears when a newer version exists. **Settings -> Updates** shows the release notes, the **Install update** button and the auto-check switch.
+  Press install: Relay restarts, applies the update and reloads the page; a **What's new** window shows the changelog entries since your previous version (Polish or English, following the interface language).
+- Interface language: EN / PL switch in the left bar or **Settings**. Text without a translation yet falls back to English.
+- `start.bat` runs `scripts/run_server.py` (a small supervisor). Without it an update is verified and queued, then installed on the next `start.bat`.
+- Offline / command line: `python scripts/relay_update.py --check` or `--apply`.
+
+### What happens during an update (and why it is safe)
+1. **Fetch** the `release` branch into a separate ref (`refs/relay/update`); the working tree is untouched.
+2. **Verify**: the fetched commit SHA must equal the SHA reported by the GitHub API; every file in the commit must match the SHA-256 in `update-manifest.json` (nothing added, missing or altered; no symlinks / unsafe paths); `VERSION`, manifest and `CHANGELOG.json` must agree; the version must be newer. Locally modified tracked files block the update.
+3. **Back up** the configuration to `data/backups/update-<time>-v<old>/`: `.env` (its `SECRET_KEY` decrypts stored API keys), a consistent copy of the SQLite database, and the files in `data/`. Only the newest 2 backups are kept.
+4. **Apply** with `git reset --keep`, run `pip install` if `requirements.txt` changed, `npm install` if the lock file changed, and rebuild the frontend into a temporary folder that replaces `dist` only on success.
+5. **Health check**: the new version must answer `/api/health` with the new version number. If it does not (or any step fails) the old commit, the old frontend and the backed-up configuration are restored automatically and the app shows what failed.
+
+Honest limits: the checks prove that what you received is exactly what the `release` branch contains and that the branch is consistent; they do not defend against someone who can write to your `release` branch. Protect it (below). The updater of the *installed* version applies the update, so a bug in an old updater is fixed only after one manual update.
+
+### For the developer
+- Work normally; run `upload.bat`. It always pushes to `dev` (it switches to / creates `dev`, and refuses to run on `release`).
+- It asks whether the push is a **release** (patch / minor / major) and collects changelog lines in English and Polish; this bumps `VERSION`, `pyproject.toml`, `frontend/package.json`, updates `CHANGELOG.json` and regenerates `CHANGELOG.md`. Answer `n` to upload without releasing.
+- GitHub Actions (`.github/workflows/release.yml`) validates, runs `pytest` and the frontend build, and - only if `VERSION` has no tag yet - commits the tree (without `.github/` and `upload.bat`) plus `update-manifest.json` to `release`, tags `vX.Y.Z` and creates a GitHub Release with the notes.
+- Other commands: `python scripts/release.py note --type fixed --en "..." --pl "..."` (queue a note), `bump`, `validate`, `notes --lang pl`.
+- One-time GitHub setup: *Settings -> Actions -> General -> Workflow permissions -> Read and write*; *Settings -> Branches*: protect `release` (only Actions may push, no force-push). Optionally set the repository variable names via env: `RELAY_UPDATE_REPO`, `RELAY_UPDATE_BRANCH`, `RELAY_UPDATE_TOKEN` (private repo).
+- Files: `VERSION` (single source of truth), `CHANGELOG.json` (source) -> `CHANGELOG.md` (generated), `.gitattributes` (`* -text`, so hashes are identical on every machine).
+- Developer checkouts (branch `dev`) never update themselves.
+
 ## REA (Reverse Engineer Anything) integration
 
 Relay can drive [REA](https://github.com/morluto/rea), an MCP server for reverse engineering native binaries, Electron / JavaScript
@@ -186,6 +222,7 @@ Run backend unit, provider, git, and end-to-end tests:
 ```bash
 pytest
 ```
+The update-system tests run offline against a local git repository and need only the standard library: `python -m pytest tests/updater --noconftest`.
 The tests that drive a real Ghidra are skipped unless `GHIDRA_INSTALL_DIR` is set (and a JDK, `pyghidra` and `gcc` are present).
 
 

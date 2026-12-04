@@ -1,0 +1,107 @@
+// English dictionary = the source of truth for translation keys. pl.ts must define exactly the same keys.
+export const en = {
+  // navigation / shell
+  'nav.dashboard': 'Projects Dashboard',
+  'nav.workspace': 'Active Workspace',
+  'nav.workspaceLocked': 'Open a project first',
+  'nav.settings': 'Settings & Credentials',
+  'lang.label': 'Language',
+  'lang.switchTo': 'Switch language',
+
+  // settings tabs
+  'settings.tab.queue': 'Global Fallback Queue',
+  'settings.tab.localAi': 'Local AI Setup',
+  'settings.tab.workspaces': 'Workspaces Directory',
+  'settings.tab.bundle': 'Export / Import',
+  'settings.tab.prompt': 'Agent Prompt & Rules',
+  'settings.tab.updates': 'Updates',
+  'settings.language.title': 'Interface language',
+  'settings.language.hint': 'Applies immediately and is remembered in this browser.',
+
+  // dashboard
+  'dash.title': 'AI Coding Workstation',
+  'dash.subtitle': 'Local-first autonomous software workstation with multi-model AI capabilities.',
+  'dash.import': 'Import Project',
+  'dash.new': '+ New Project',
+  'dash.registered': 'Registered Projects ({count})',
+  'dash.empty.title': 'No projects registered yet',
+  'dash.empty.hint': 'Create an empty folder, import an existing workspace directory, or clone from Git.',
+  'dash.empty.cta': 'Create Your First Project',
+
+  // step limit
+  'step.title': 'Default step limit',
+  'step.hint': 'How many steps the agent may take for one request. A chat can set its own number in the chat header, or switch the limit off. Leave empty for the built-in budget: 60 steps, extended up to 120 while the agent keeps making progress. A number you enter is exact.',
+  'step.unit': 'steps (1 – {max})',
+
+  // updates: banner
+  'upd.banner.available': 'Relay {version} is available (you have {current}).',
+  'upd.banner.view': 'View & install',
+  'upd.banner.later': 'Later',
+  'upd.banner.pending': 'Update to {version} is ready — restart Relay with start.bat to install it.',
+  'upd.banner.failed': 'The last update to {version} failed and was rolled back. Your configuration was restored.',
+  'upd.banner.dismiss': 'Dismiss',
+
+  // updates: settings tab
+  'upd.title': 'Updates',
+  'upd.installed': 'Installed version',
+  'upd.channel': 'Update channel',
+  'upd.lastCheck': 'Last checked',
+  'upd.never': 'never',
+  'upd.checkNow': 'Check for updates',
+  'upd.checking': 'Checking…',
+  'upd.upToDate': 'You are running the latest version.',
+  'upd.available': 'Version {version} is available',
+  'upd.releasedAt': 'Released {date}',
+  'upd.install': 'Install update',
+  'upd.installing': 'Verifying and installing…',
+  'upd.installingHint': 'Relay is restarting to install the update. This page reloads automatically when the new version is ready.',
+  'upd.manualRestart': 'The update was verified and is queued. Close Relay and start it again with start.bat to install it.',
+  'upd.autoCheck': 'Check for updates automatically',
+  'upd.autoCheckHint': 'Looks at GitHub every few hours; nothing is downloaded or installed without your click.',
+  'upd.forceTasks': 'Agent tasks are still running ({count}). Installing restarts the server and stops them.',
+  'upd.installAnyway': 'Install anyway',
+  'upd.safety': 'Before applying, Relay verifies the release (commit SHA and the SHA-256 of every file), backs up your configuration, and rolls everything back automatically if the new version does not start.',
+  'upd.verified': 'Signed commit',
+  'upd.whatsNewInRelease': 'What is new',
+  'upd.disabled.dev_checkout': 'This is a developer checkout (branch dev). It does not update itself — use git pull.',
+  'upd.disabled.wrong_branch': 'This installation is on branch “{branch}”, not on the update channel “{channel}”. Run setup.bat to switch.',
+  'upd.disabled.not_git': 'This copy was not installed with git, so it cannot update itself. Clone the repository (branch release) to enable updates.',
+  'upd.disabled.git_missing': 'git is not installed or not on PATH.',
+  'upd.disabled.generic': 'Updates are not available for this installation.',
+
+  // updates: errors (codes from backend/updater)
+  'upd.err.offline': 'Cannot reach GitHub. Check your internet connection.',
+  'upd.err.rate_limited': 'GitHub rate limit reached. Try again in a while.',
+  'upd.err.branch_not_found': 'The release branch was not found in the repository.',
+  'upd.err.not_found': 'Release information was not found on GitHub.',
+  'upd.err.unauthorized': 'GitHub refused access to the repository.',
+  'upd.err.local_changes': 'Files in the installation were modified locally, so the update was not started: {files}',
+  'upd.err.release_changed': 'A newer release was published meanwhile. Check for updates again.',
+  'upd.err.sha_mismatch': 'Verification failed: the downloaded commit does not match the one GitHub reports. Nothing was changed.',
+  'upd.err.hash_mismatch': 'Verification failed: the downloaded files do not match the release manifest. Nothing was changed.',
+  'upd.err.unsafe_tree': 'Verification failed: the release contains unsafe entries. Nothing was changed.',
+  'upd.err.manifest_missing': 'Verification failed: the release has no manifest. Nothing was changed.',
+  'upd.err.manifest_invalid': 'Verification failed: the release manifest is invalid. Nothing was changed.',
+  'upd.err.version_mismatch': 'Verification failed: version information in the release is inconsistent.',
+  'upd.err.not_newer': 'The release is not newer than the installed version.',
+  'upd.err.unhealthy': 'The new version did not start correctly; the previous version and your configuration were restored.',
+  'upd.err.step_failed': 'A step of the update failed; the previous version and your configuration were restored.',
+  'upd.err.backup_failed': 'The configuration backup failed, so the update was not applied.',
+  'upd.err.tasks_running': 'Agent tasks are running.',
+  'upd.err.unexpected': 'The update failed unexpectedly; the previous version was restored.',
+  'upd.err.generic': 'The update failed: {message}',
+
+  // what's new
+  'wn.title.updated': 'Relay was updated to {version}',
+  'wn.title.first': 'Welcome to Relay {version}',
+  'wn.from': 'Previous version: {version}',
+  'wn.close': 'Got it',
+  'wn.type.added': 'Added',
+  'wn.type.changed': 'Changed',
+  'wn.type.fixed': 'Fixed',
+  'wn.type.removed': 'Removed',
+  'wn.type.security': 'Security',
+  'wn.restored': 'Update to {version} failed',
+} as const;
+
+export type TranslationKey = keyof typeof en;
