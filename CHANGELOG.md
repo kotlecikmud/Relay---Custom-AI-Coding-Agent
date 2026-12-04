@@ -2,6 +2,11 @@
 
 Generated from `CHANGELOG.json` by `scripts/release.py` - do not edit by hand.
 
+## 2.1.0 - 2026-12-04
+
+### Changed
+- -
+
 ## 2.0.0 - 2026-12-04
 
 **Initial release**

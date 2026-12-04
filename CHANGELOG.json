@@ -3,6 +3,17 @@
   "unreleased": [],
   "entries": [
     {
+      "version": "2.1.0",
+      "date": "2026-12-04",
+      "changes": [
+        {
+          "type": "changed",
+          "en": "-",
+          "pl": "-"
+        }
+      ]
+    },
+    {
       "version": "2.0.0",
       "date": "2026-12-04",
       "title": {
