@@ -64,7 +64,7 @@ jobs:
       - name: Is this version already released?
         id: ver
         run: |
-          V="$(cat VERSION)"
+          V="$(tr -d '\r\n ' < VERSION)"
           echo "version=$V" >> "$GITHUB_OUTPUT"
           if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null 2>&1; then
             echo "publish=false" >> "$GITHUB_OUTPUT"
