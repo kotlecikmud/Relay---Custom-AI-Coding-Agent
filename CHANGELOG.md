@@ -2,6 +2,13 @@
 
 Generated from `CHANGELOG.json` by `scripts/release.py` - do not edit by hand.
 
+## 2.0.0 - 2026-12-04
+
+**Initial release**
+
+### Added
+- init?
+
 ## 1.1.0 - 2026-12-03
 
 **Automatic updates from GitHub, Polish and English interface**
