@@ -2,6 +2,13 @@
 
 Generated from `CHANGELOG.json` by `scripts/release.py` - do not edit by hand.
 
+## 2.1.1 - 2026-12-04
+
+**Updater fix**
+
+### Fixed
+- Fixed updater
+
 ## 2.1.0 - 2026-12-04
 
 ### Changed

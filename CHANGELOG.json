@@ -3,6 +3,21 @@
   "unreleased": [],
   "entries": [
     {
+      "version": "2.1.1",
+      "date": "2026-12-04",
+      "title": {
+        "en": "Updater fix",
+        "pl": "Naprawa aktualizatora"
+      },
+      "changes": [
+        {
+          "type": "fixed",
+          "en": "Fixed updater",
+          "pl": "Naprawiono aktualizator"
+        }
+      ]
+    },
+    {
       "version": "2.1.0",
       "date": "2026-12-04",
       "changes": [
