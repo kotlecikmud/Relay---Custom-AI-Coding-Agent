@@ -1,0 +1,3 @@
+# Never convert line endings: the update system verifies SHA-256 hashes of the exact bytes in the repository,
+# so every machine must see the same bytes the developer committed.
+* -text

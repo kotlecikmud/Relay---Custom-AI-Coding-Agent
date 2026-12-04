@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "unreleased": [],
+  "entries": [
+    {
+      "version": "1.1.0",
+      "date": "2026-12-03",
+      "title": {
+        "en": "Automatic updates from GitHub, Polish and English interface",
+        "pl": "Automatyczne aktualizacje z GitHuba, interfejs po polsku i angielsku"
+      },
+      "changes": [
+        {
+          "type": "added",
+          "en": "Update system: Relay checks the GitHub release branch, shows a notification when a new version is available and installs it with one click.",
+          "pl": "System aktualizacji: Relay sprawdza gałąź release na GitHubie, pokazuje powiadomienie o nowej wersji i instaluje ją jednym kliknięciem."
+        },
+        {
+          "type": "added",
+          "en": "Every update is fetched into a separate ref and verified first: the commit SHA is cross-checked with the GitHub API and every file against SHA-256 hashes in update-manifest.json.",
+          "pl": "Każda aktualizacja jest najpierw pobierana do osobnej referencji i weryfikowana: SHA commita jest porównywany z API GitHuba, a każdy plik z sumami SHA-256 z update-manifest.json."
+        },
+        {
+          "type": "added",
+          "en": "Configuration (.env, database, settings) is backed up before each update; if the new version fails to start, the old code and the backup are restored automatically.",
+          "pl": "Konfiguracja (.env, baza danych, ustawienia) jest kopiowana przed każdą aktualizacją; jeśli nowa wersja się nie uruchomi, stary kod i kopia zapasowa są przywracane automatycznie."
+        },
+        {
+          "type": "added",
+          "en": "\"What's new\" window after an update, read from CHANGELOG.json.",
+          "pl": "Okno „Co nowego” po aktualizacji, wczytywane z pliku CHANGELOG.json."
+        },
+        {
+          "type": "added",
+          "en": "Polish and English user interface with a language switch in the sidebar and in Settings.",
+          "pl": "Interfejs w języku polskim i angielskim z przełącznikiem języka w panelu bocznym i w Ustawieniach."
+        },
+        {
+          "type": "added",
+          "en": "Versioning (VERSION file, semantic versions) and a bilingual changelog maintained with scripts/release.py.",
+          "pl": "Wersjonowanie (plik VERSION, wersje semantyczne) oraz dwujęzyczny changelog obsługiwany przez scripts/release.py."
+        },
+        {
+          "type": "changed",
+          "en": "start.bat now launches the new supervisor (scripts/run_server.py), which applies updates between server runs.",
+          "pl": "start.bat uruchamia teraz nowy nadzorca (scripts/run_server.py), który stosuje aktualizacje pomiędzy uruchomieniami serwera."
+        },
+        {
+          "type": "changed",
+          "en": "upload.bat pushes to the dev branch and can prepare a release; GitHub Actions then tests it and publishes it to the release branch used by end users.",
+          "pl": "upload.bat wysyła zmiany do gałęzi dev i może przygotować wydanie; GitHub Actions testuje je i publikuje w gałęzi release, z której korzystają użytkownicy."
+        }
+      ]
+    },
+    {
+      "version": "1.0.0",
+      "date": "2026-11-30",
+      "title": {
+        "en": "Baseline release (initial changelog entry)",
+        "pl": "Wydanie bazowe (pierwszy wpis w changelogu)"
+      },
+      "changes": [
+        {
+          "type": "added",
+          "en": "Large-repository support: repository map, persistent index, compact chat progress and bounded tool output.",
+          "pl": "Obsługa dużych repozytoriów: mapa repozytorium, trwały indeks, zwięzły postęp w czacie i ograniczone wyniki narzędzi."
+        },
+        {
+          "type": "added",
+          "en": "Quota / key handoff: automatic switching to the next API key or provider on quota, rate-limit, overload or rejected-key errors.",
+          "pl": "Przełączanie kluczy: automatyczne przejście na kolejny klucz API lub dostawcę przy błędach limitu, przeciążenia lub odrzuconego klucza."
+        },
+        {
+          "type": "added",
+          "en": "Groq provider with automatic selection of the best coding model.",
+          "pl": "Dostawca Groq z automatycznym wyborem najlepszego modelu do kodowania."
+        },
+        {
+          "type": "added",
+          "en": "Local AI setup wizard for Ollama and LM Studio, with an agent-readiness test.",
+          "pl": "Kreator konfiguracji lokalnej AI dla Ollama i LM Studio z testem gotowości do pracy agenta."
+        },
+        {
+          "type": "fixed",
+          "en": "Local models (Qwen and others) now act instead of only talking: native Ollama chat with a configurable context window and recovery of text-style tool calls.",
+          "pl": "Modele lokalne (Qwen i inne) działają zamiast tylko rozmawiać: natywny czat Ollama z konfigurowalnym oknem kontekstu i odzyskiwanie wywołań narzędzi zapisanych jako tekst."
+        },
+        {
+          "type": "added",
+          "en": "Step limit switch (60 / 120 or unlimited), also while a task is running.",
+          "pl": "Przełącznik limitu kroków (60 / 120 lub bez limitu), także w trakcie zadania."
+        },
+        {
+          "type": "added",
+          "en": "Ghidra integration (decompile, disassemble, xrefs, scripts) and REA (Reverse Engineer Anything) MCP integration.",
+          "pl": "Integracja z Ghidrą (dekompilacja, deasemblacja, odwołania, skrypty) oraz integracja MCP z REA (Reverse Engineer Anything)."
+        },
+        {
+          "type": "changed",
+          "en": "\"Reverse engineering\" mode became Advanced mode: document-driven planning with plan review, findings and /replan.",
+          "pl": "Tryb „Reverse engineering” stał się trybem Zaawansowanym: planowanie na podstawie dokumentów z przeglądem planu, ustaleniami i poleceniem /replan."
+        },
+        {
+          "type": "added",
+          "en": "One rate-limit delay per API key, with an automatic learning mode.",
+          "pl": "Jedno opóźnienie limitu zapytań na klucz API z trybem automatycznego uczenia."
+        },
+        {
+          "type": "added",
+          "en": "Export / import bundle of everything configurable, with encrypted API keys.",
+          "pl": "Eksport / import paczki ze wszystkimi ustawieniami, z zaszyfrowanymi kluczami API."
+        }
+      ]
+    }
+  ]
+}
