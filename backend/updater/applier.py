@@ -101,8 +101,9 @@ class Applier:
         ctx.requirements_changed = _blob_hash(git, ctx.from_sha, "requirements.txt") != _blob_hash(git, to_sha, "requirements.txt")
         lock_changed = _blob_hash(git, ctx.from_sha, "frontend/package-lock.json") != _blob_hash(git, to_sha, "frontend/package-lock.json")
 
-        # 3. Move the code.
+        # 3. Move the code. (Generated files such as package-lock.json are restored first so they cannot block the reset.)
         log(f"  Applying {ctx.from_version} -> {ctx.to_version} ({to_sha[:10]}) ...")
+        git.discard_generated_changes()
         git.reset_keep(to_sha)
         ctx.steps.append("code")
 

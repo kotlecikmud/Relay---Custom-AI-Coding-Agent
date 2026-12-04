@@ -8,6 +8,10 @@ from typing import Dict, List, Optional, Tuple
 
 from .errors import UpdateError
 
+# Files that tooling rewrites on every machine (npm touches the lock file on each `npm install`). Local edits to them
+# are not "user changes": they never block an update and are simply replaced by the release's version.
+GENERATED_FILES = ("frontend/package-lock.json",)
+
 UPDATE_REF = "refs/relay/update"      # the fetched, verified release commit
 PREVIOUS_REF = "refs/relay/previous"  # where we were before the last update (rollback target)
 
@@ -62,9 +66,21 @@ class Git:
         p = self.run("rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False)
         return p.stdout.decode().strip() if p.returncode == 0 else None
 
+    def _status_paths(self) -> List[str]:
+        raw = self.run("status", "--porcelain", "-z", "--untracked-files=no").stdout.decode("utf-8", "replace")
+        # each record: "XY path"; do NOT strip the output - the first column of the first record may be a space
+        return [rec[3:] for rec in raw.split("\0") if len(rec) > 3 and rec[2] == " "]
+
     def modified_tracked_files(self) -> List[str]:
-        out = self.text("status", "--porcelain", "--untracked-files=no")
-        return [line[3:] for line in out.splitlines() if line.strip()]
+        """Locally modified tracked files that a user could care about (generated files excluded)."""
+        return [p for p in self._status_paths() if p not in GENERATED_FILES]
+
+    def discard_generated_changes(self) -> List[str]:
+        """Restore generated files (see GENERATED_FILES) to the committed version so the update can replace them."""
+        changed = [p for p in self._status_paths() if p in GENERATED_FILES]
+        if changed:
+            self.run("checkout", "--", *changed)
+        return changed
 
     # --- fetch / inspect ----------------------------------------------------------------
     def fetch_branch(self, url: str, branch: str, ref: str = UPDATE_REF) -> str:
