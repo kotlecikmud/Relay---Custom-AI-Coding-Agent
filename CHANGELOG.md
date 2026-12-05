@@ -2,6 +2,17 @@
 
 Generated from `CHANGELOG.json` by `scripts/release.py` - do not edit by hand.
 
+## 2.2.0 - 2026-12-05
+
+### Added
+- Ensured the chat header (showing ai_provider, mode, key_details) in RightPanel.tsx is fully collapsible with a collapse/expand toggle button.
+
+### Changed
+- Renamed auto rate-limit mode to 'learn' across frontend components (RateLimitField.tsx, HeaderLimitFields.tsx, SettingsView.tsx) and documentation/labels.
+
+### Fixed
+- Added detection (hasGit) based on gitStatus?.is_git.
+
 ## 2.1.1 - 2026-12-04
 
 **Updater fix**

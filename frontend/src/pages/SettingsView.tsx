@@ -59,8 +59,8 @@ export const SettingsView: React.FC = () => {
   const [editKey, setEditKey] = useState<string>('');
   const [editBaseUrl, setEditBaseUrl] = useState<string>('');
   const [editModel, setEditModel] = useState<string>('');
-  const [editRate, setEditRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '2' });
-  const [newAccRate, setNewAccRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '2' });
+  const [editRate, setEditRate] = useState<RateLimitValue>({ mode: 'learn', seconds: '2' });
+  const [newAccRate, setNewAccRate] = useState<RateLimitValue>({ mode: 'learn', seconds: '2' });
   // Gemini model suggestions (curated list first, replaced by live discovery results)
   const [geminiModels, setGeminiModels] = useState<{ name: string; status: string; note: string }[]>([]);
   const [groqModels, setGroqModels] = useState<{ name: string; status: string; note: string }[]>([]);
@@ -331,7 +331,7 @@ export const SettingsView: React.FC = () => {
         rate_limit_delay_seconds: newDelay,
         rate_limit_delay_manual: newAccRate.mode === 'manual',
       });
-      setNewAccRate({ mode: 'auto', seconds: '2' });
+      setNewAccRate({ mode: 'learn', seconds: '2' });
       setShowAddAccountModal(false);
       setNewAccLabel('');
       setNewAccKey('');

@@ -150,18 +150,20 @@ class FallbackQueueManager:
 
     def mark_rate_limited(self, db: Session, account_id: str, reason: str, reset_at: Optional[datetime] = None,
                           kind: str = "rate_limit"):
-        """Park the key until `reset_at`. A genuine rate limit (kind="rate_limit") also teaches the pacer: +0.2 s.
-        Quota exhaustion and outages say nothing about call spacing, so they leave the learned delay alone."""
+        """Park the key until `reset_at`. A genuine rate limit (kind="rate_limit") adds 0.5 second to current value and turns 'learn' mode off (learned state)."""
         acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
         if acc:
             acc.status = "rate_limited"
             acc.rate_limit_reason = reason[:1000]
             acc.reset_at = reset_at
-            if kind == "rate_limit" and not acc.rate_limit_delay_manual:
-                state = self._pacer_state(acc)
-                if state.probe is None and not state.samples and acc.rate_limit_delay_seconds:
-                    state.probe = float(acc.rate_limit_delay_seconds)
-                self._store_pacer_state(acc, record_rate_limit(state))
+            if kind == "rate_limit":
+                curr = self.current_delay(acc)
+                new_val = round(min(MAX_DELAY, curr + 0.5), 2)
+                acc.rate_limit_delay_manual = True
+                acc.rate_limit_delay_seconds = new_val
+                acc.rate_limit_samples = []
+                acc.rate_limit_probe_seconds = None
+                acc.rate_limit_ok_streak = 0
             db.commit()
 
     def record_call_success(self, db: Session, account_id: str, delay_used: Optional[float] = None):

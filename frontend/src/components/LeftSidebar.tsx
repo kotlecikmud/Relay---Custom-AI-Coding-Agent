@@ -24,6 +24,14 @@ export const LeftSidebar: React.FC = () => {
   const [showChangeRoot, setShowChangeRoot] = useState(false);
   const [showNewSession, setShowNewSession] = useState(false);
 
+  const hasGit = !!gitStatus && gitStatus.is_git;
+
+  React.useEffect(() => {
+    if (activeTab === 'git' && !hasGit) {
+      setActiveTab('files');
+    }
+  }, [hasGit, activeTab]);
+
   const handleCreateSession = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeProject || !newSessionTitle.trim()) return;
@@ -149,9 +157,17 @@ export const LeftSidebar: React.FC = () => {
           Files
         </button>
         <button
-          onClick={() => setActiveTab('git')}
+          onClick={() => {
+            if (hasGit) setActiveTab('git');
+          }}
+          disabled={!hasGit}
+          title={!hasGit ? 'No Git repository detected in project root' : 'Git status'}
           className={`flex-1 py-2 text-center border-b-2 font-medium transition-colors ${
-            activeTab === 'git' ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
+            !hasGit
+              ? 'border-transparent text-slate-600 cursor-not-allowed opacity-50'
+              : activeTab === 'git'
+              ? 'border-indigo-500 text-white'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
           }`}
         >
           Git

@@ -3,6 +3,27 @@
   "unreleased": [],
   "entries": [
     {
+      "version": "2.2.0",
+      "date": "2026-12-05",
+      "changes": [
+        {
+          "type": "added",
+          "en": "Ensured the chat header (showing ai_provider, mode, key_details) in RightPanel.tsx is fully collapsible with a collapse/expand toggle button.",
+          "pl": "Ensured the chat header (showing ai_provider, mode, key_details) in RightPanel.tsx is fully collapsible with a collapse/expand toggle button."
+        },
+        {
+          "type": "fixed",
+          "en": "Added detection (hasGit) based on gitStatus?.is_git.",
+          "pl": "When no Git repository is detected in the project root directory, the Git tab on the left sidebar is disabled, styled as disabled (cursor-not-allowed opacity-50), and features a helpful tooltip."
+        },
+        {
+          "type": "changed",
+          "en": "Renamed auto rate-limit mode to 'learn' across frontend components (RateLimitField.tsx, HeaderLimitFields.tsx, SettingsView.tsx) and documentation/labels.",
+          "pl": "Refactored rate limit handling (mark_rate_limited): when a rate limit is detected, it adds 0.5 seconds to the current delay value, turns 'learn' mode off (rate_limit_delay_manual = True), and switches to the next available API key."
+        }
+      ]
+    },
+    {
       "version": "2.1.1",
       "date": "2026-12-04",
       "title": {

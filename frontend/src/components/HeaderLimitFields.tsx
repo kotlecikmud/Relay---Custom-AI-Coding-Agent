@@ -113,9 +113,9 @@ export const RateDelayField: React.FC<{ account: ProviderAccountInfo; onSaved: (
       <span className="text-[10px] text-slate-500" title="Minimum seconds between calls on this API key">Rate-limit delay</span>
       <div className="flex items-center gap-1.5">
         <Hint status={field.status} error={field.error} />
-        <label className="flex items-center gap-1 text-[9px] text-slate-500 cursor-pointer select-none" title="Learn the delay automatically, starting from the saved number">
+        <label className="flex items-center gap-1 text-[9px] text-slate-500 cursor-pointer select-none" title="Learn the delay, starting from the saved number">
           <input type="checkbox" checked={!manual} onChange={() => void toggle()} className="accent-indigo-500 w-3 h-3" />
-          auto
+          learn
         </label>
         <input
           value={field.text}

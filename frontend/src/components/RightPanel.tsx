@@ -513,12 +513,21 @@ export const RightPanel: React.FC = () => {
   const latestCheckpoint = checkpoints.length > 0 ? checkpoints[0] : null;
   const progressNotes = latestCheckpoint?.state_snapshot?.progress_notes;
 
+  const [chatHeaderCollapsed, setChatHeaderCollapsed] = useState(false);
+
   return (
     <div className="flex-1 flex flex-col h-full text-slate-100 bg-slate-950">
       {/* Session Controls Header */}
       <div className="p-3 border-b border-slate-800 bg-slate-900/60 space-y-2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+            <button
+              onClick={() => setChatHeaderCollapsed(!chatHeaderCollapsed)}
+              className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-white transition-colors"
+              title={chatHeaderCollapsed ? "Expand Chat Header" : "Collapse Chat Header"}
+            >
+              {chatHeaderCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
             <Bot className="w-4 h-4 text-indigo-400" />
             <span>Autonomous Agent</span>
           </div>
@@ -539,7 +548,9 @@ export const RightPanel: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 text-xs">
+        {!chatHeaderCollapsed && (
+          <>
+            <div className="grid grid-cols-2 gap-2 text-xs">
           <div>
             <label className="text-[10px] uppercase font-semibold text-slate-500 block mb-0.5">AI Provider</label>
             <select
@@ -657,6 +668,8 @@ export const RightPanel: React.FC = () => {
               </div>
             ) : null}
           </div>
+        )}
+          </>
         )}
 
         {/* Task Status Bar if Active */}

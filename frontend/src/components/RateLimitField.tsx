@@ -1,9 +1,9 @@
 import React from 'react';
 
-export type RateMode = 'auto' | 'manual';
+export type RateMode = 'learn' | 'manual';
 
 export interface RateLimitValue {
-  mode: RateMode;      // auto = the app keeps learning the delay, starting from the number; manual = the number stays fixed
+  mode: RateMode;      // learn = the app keeps learning the delay, starting from the number; manual = the number stays fixed
   seconds: string;     // text of the one delay input
 }
 
@@ -15,8 +15,8 @@ export const parseDelay = (text: string): number | null => {
 
 /**
  * The ONE delay setting of an API key: a number of seconds between calls and a switch that says whether the app keeps
- * learning it. Typing a new number replaces what is in use now (and, in automatic mode, throws away the learned samples,
- * so learning restarts from that number). Switching to automatic starts learning from the number that is saved.
+ * learning it. Typing a new number replaces what is in use now (and, in learn mode, throws away the learned samples,
+ * so learning restarts from that number). Switching to learn mode starts learning from the number that is saved.
  * `info` (edit dialog only) shows what the app has learned so far.
  */
 export const RateLimitField: React.FC<{
@@ -25,7 +25,7 @@ export const RateLimitField: React.FC<{
   info?: { current?: number; samples?: number };
 }> = ({ value, onChange, info }) => {
   const invalid = parseDelay(value.seconds) === null;
-  const auto = value.mode === 'auto';
+  const learn = value.mode === 'learn';
   return (
     <div>
       <label className="block text-slate-300 font-medium mb-1">
@@ -46,17 +46,17 @@ export const RateLimitField: React.FC<{
         <label className="flex items-center gap-2 text-slate-300 cursor-pointer select-none">
           <input
             type="checkbox"
-            checked={auto}
-            onChange={(e) => onChange({ ...value, mode: e.target.checked ? 'auto' : 'manual' })}
+            checked={learn}
+            onChange={(e) => onChange({ ...value, mode: e.target.checked ? 'learn' : 'manual' })}
             className="accent-indigo-500"
           />
-          Learn automatically
+          Learn mode
         </label>
       </div>
       <p className="text-[11px] text-slate-500 leading-relaxed mt-1.5">
-        {auto ? (
+        {learn ? (
           <>
-            The number is the starting point. Every 10 calls without a rate limit the delay is lowered by 0.1 s; a rate limit raises it by 0.2 s.
+            The number is the starting point. Every 10 calls without a rate limit the delay is lowered by 0.1 s; a rate limit adds 0.5 s and switches to manual mode.
             Changing the number replaces the delay in use and clears what was learned.
             {info && info.current !== undefined && (
               <span className="text-slate-400">
@@ -65,7 +65,7 @@ export const RateLimitField: React.FC<{
             )}
           </>
         ) : (
-          'The delay stays exactly as entered. Turn learning on to let the app adjust it, starting from this number.'
+          'The delay stays exactly as entered. Turn learn mode on to let the app adjust it, starting from this number.'
         )}
       </p>
       {invalid && <p className="text-[11px] text-red-400 mt-1">Enter a number between 0 and 60.</p>}
