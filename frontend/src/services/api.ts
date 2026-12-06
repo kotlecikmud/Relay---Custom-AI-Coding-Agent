@@ -1,4 +1,5 @@
 import type { DocumentAttachment, ImageAttachment } from '../types';
+import type { UpdateStatus, CheckResult, WhatsNew } from '../types/updates';
 
 const API_BASE = '/api';
 
@@ -30,6 +31,48 @@ async function fetchWithTimeout(url: string, ms: number, init: RequestInit = {})
     window.clearTimeout(timer);
   }
 }
+
+/**
+ * Error of the update API. The backend answers with `detail: { code, message, ...extra }` (a stable `code` the UI translates);
+ * everything besides code and message lands in `info` (for example `count` for "tasks_running", `files` for "local_changes").
+ */
+export class UpdateApiError extends Error {
+  code: string;
+  info: Record<string, unknown>;
+  status: number;
+  constructor(code: string, message: string, info: Record<string, unknown> = {}, status = 0) {
+    super(message || code);
+    this.name = 'UpdateApiError';
+    this.code = code;
+    this.info = info;
+    this.status = status;
+  }
+}
+
+async function updateRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, init);
+  } catch {
+    throw new UpdateApiError('offline', 'The server did not answer.');
+  }
+  if (!res.ok) {
+    let detail: any = null;
+    try { detail = (await res.json())?.detail; } catch { /* no JSON body */ }
+    if (detail && typeof detail === 'object') {
+      const { code, message, ...info } = detail as Record<string, unknown>;
+      throw new UpdateApiError(String(code || 'generic'), String(message || res.statusText), info, res.status);
+    }
+    throw new UpdateApiError('generic', typeof detail === 'string' ? detail : res.statusText, {}, res.status);
+  }
+  return res.json() as Promise<T>;
+}
+
+const jsonInit = (method: string, body?: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+});
 
 /** Every part of a bundle can be chosen on its own. */
 export const BUNDLE_SECTIONS = ['settings', 'ghidra_config', 'rea_config', 'local_ai_setup', 'api_keys', 'projects', 'chats', 'sessions', 'ghidra_cache'] as const;
@@ -519,5 +562,34 @@ export const api = {
       method: 'POST',
     });
     return parseOrThrow(res);
+  },
+  // Updates
+  getHealth() {
+    return updateRequest<{ status: string; version: string }>('/health', { cache: 'no-store' });
+  },
+  getUpdateStatus() {
+    return updateRequest<UpdateStatus>('/updates/status', { cache: 'no-store' });
+  },
+  checkForUpdates() {
+    return updateRequest<CheckResult>('/updates/check?force=true', jsonInit('POST'));
+  },
+  installUpdate(expectedSha?: string, force: boolean = false) {
+    return updateRequest<{ pending: unknown; restarting: boolean; manual_restart_required: boolean }>(
+      '/updates/install', jsonInit('POST', { expected_sha: expectedSha ?? null, force }));
+  },
+  cancelUpdate() {
+    return updateRequest<{ ok: boolean }>('/updates/cancel', jsonInit('POST'));
+  },
+  setUpdatePrefs(prefs: { auto_check?: boolean }) {
+    return updateRequest<UpdateStatus>('/updates/prefs', jsonInit('PUT', prefs));
+  },
+  getWhatsNew() {
+    return updateRequest<WhatsNew>('/updates/whats-new', { cache: 'no-store' });
+  },
+  ackWhatsNew() {
+    return updateRequest<{ ok: boolean }>('/updates/whats-new/ack', jsonInit('POST'));
+  },
+  dismissUpdateResult() {
+    return updateRequest<{ ok: boolean }>('/updates/dismiss-result', jsonInit('POST'));
   },
 };

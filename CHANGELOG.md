@@ -2,14 +2,10 @@
 
 Generated from `CHANGELOG.json` by `scripts/release.py` - do not edit by hand.
 
-## 3.1.0 - 2026-12-06
+## 3.0.1 - 2026-12-06
 
-### Added
-- 1. Collapsible chat headerIn RightPanel.tsx, the "Autonomous Agent" title row is now a toggle with a chevron.Collapsing hides the provider, safety, mode, step-limit and API key details, and shows a one-line summary instead (provider · mode · key label).The task status bar and the Chat/Notes/Console tabs stay visible, and the state is remembered in the browser.
-- 2. "Learn" modeRename: auto is now "learn" in the settings dialogs and the chat header.While learn is on: every 10 calls without a rate limit lower the delay by 0.1 s.On a rate limit: 0.5 s is added to the current value, learn switches itself off (the learned state), and the router moves on to the next key. Quota and outage errors leave the delay alone.Manual control: typing a value always works, and with learn on the probing restarts from it. Ticking learn on again probes from the saved value.
-
-### Changed
-- 3. Git tab disabled without a repositoryIn LeftSidebar.tsx, the Git tab is greyed out with a tooltip once the git status says the project root isn't a repo. If you were on that tab, it falls back to Files.The backend only checks the root folder, not parent folders, so a repo in a parent directory doesn't count.This tab is in the left sidebar in this codebase, and I assumed that's the one you meant.The tab stays enabled while the status is still loading, and is only disabled once the status reports no repo.
+### Fixed
+- Rebuilt the missing client in api.ts from the backend routes in backend/api/updates.py and from how the components call it
 
 ## 3.0.0 - 2026-12-06
 
