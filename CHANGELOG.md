@@ -2,6 +2,13 @@
 
 Generated from `CHANGELOG.json` by `scripts/release.py` - do not edit by hand.
 
+## 3.0.0 - 2026-12-06
+
+**3_1_1**
+
+### Fixed
+- fixed mambo jumbo with commits
+
 ## 2.1.1 - 2026-12-04
 
 **Updater fix**
