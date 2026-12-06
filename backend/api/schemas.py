@@ -45,7 +45,7 @@ class ProviderAccountCreateRequest(BaseModel):
     enabled: bool = True
     # The one pacing setting: seconds between calls on this key. Leave empty for the default (2 s).
     rate_limit_delay_seconds: Optional[float] = None
-    # False / omitted = the app keeps learning the delay starting from that value; True = the value stays fixed.
+    # False / omitted = learn mode ON (the delay is probed from that value); True = learn mode OFF, the value stays fixed.
     rate_limit_delay_manual: Optional[bool] = None
 
 class ProviderAccountUpdateRequest(BaseModel):
@@ -55,10 +55,10 @@ class ProviderAccountUpdateRequest(BaseModel):
     default_model: Optional[str] = None
     priority_order: Optional[int] = None
     enabled: Optional[bool] = None
-    # The one pacing setting: seconds between two calls on this key. In automatic mode a new value replaces the one in use and
-    # clears the learned samples (learning restarts from it); in manual mode it is the fixed delay. The mode does not change.
+    # The one pacing setting: seconds between two calls on this key. With learn mode on, a new value restarts the probe from it;
+    # with learn mode off it is the fixed delay. Typing a value never changes the mode.
     rate_limit_delay_seconds: Optional[float] = None
-    # False = automatic (learn, starting from the saved value); True = fixed. Omitted = mode unchanged.
+    # False = learn mode ON (probe from the saved value); True = learn mode OFF (fixed). Omitted = mode unchanged.
     rate_limit_delay_manual: Optional[bool] = None
 
 

@@ -77,13 +77,14 @@ export const StepLimitField: React.FC<{ session: Session; onUpdated: (s: Session
 };
 
 /**
- * The one rate-limit delay of the active API key, editable right in the chat header: a number of seconds plus an "auto" switch.
- * The number is saved 660 ms after the last keystroke and replaces the delay in use (in automatic mode it also clears the learned
- * samples, so learning restarts from it). The switch turns learning on (starting from the saved number) or off (freezing it).
+ * The one rate-limit delay of the active API key, editable right in the chat header: a number of seconds plus a "learn" switch.
+ * The number is saved 660 ms after the last keystroke and used from the next call on (with learn ON the probe restarts from it).
+ * Learn ON lowers the delay by 0.1 s per 10 calls without a rate limit; the first rate limit adds 0.5 s, switches learn OFF by
+ * itself (the learned state) and the next key takes over. The switch turns learn back on, probing from the number shown.
  */
 export const RateDelayField: React.FC<{ account: ProviderAccountInfo; onSaved: () => void }> = ({ account, onSaved }) => {
-  const manual = !!account.rate_limit_delay_manual;
-  const shownValue = manual ? account.rate_limit_delay_seconds ?? 2 : account.rate_limit_delay_current ?? account.rate_limit_delay_seconds ?? 2;
+  const learn = account.rate_limit_learn ?? !account.rate_limit_delay_manual;
+  const shownValue = account.rate_limit_delay_seconds ?? 2;
 
   const parse = (text: string): number | null => {
     const n = Number(text.replace(',', '.').trim());
@@ -103,7 +104,7 @@ export const RateDelayField: React.FC<{ account: ProviderAccountInfo; onSaved: (
     try {
       // sending the text of the box too means "start from what is shown" when switching
       const n = parse(field.text);
-      await api.updateFallbackAccount(account.id, { rate_limit_delay_manual: !manual, ...(n !== null && n !== shownValue ? { rate_limit_delay_seconds: n } : {}) });
+      await api.updateFallbackAccount(account.id, { rate_limit_delay_manual: learn, ...(n !== null && n !== shownValue ? { rate_limit_delay_seconds: n } : {}) });
       onSaved();
     } catch { /* the field keeps showing the saved state */ }
   };
@@ -113,9 +114,12 @@ export const RateDelayField: React.FC<{ account: ProviderAccountInfo; onSaved: (
       <span className="text-[10px] text-slate-500" title="Minimum seconds between calls on this API key">Rate-limit delay</span>
       <div className="flex items-center gap-1.5">
         <Hint status={field.status} error={field.error} />
-        <label className="flex items-center gap-1 text-[9px] text-slate-500 cursor-pointer select-none" title="Learn the delay automatically, starting from the saved number">
-          <input type="checkbox" checked={!manual} onChange={() => void toggle()} className="accent-indigo-500 w-3 h-3" />
-          auto
+        <label
+          className="flex items-center gap-1 text-[9px] text-slate-500 cursor-pointer select-none"
+          title="Learn mode: lowers the delay by 0.1 s every 10 calls without a rate limit. On a rate limit it adds 0.5 s, switches itself off and the next key is used."
+        >
+          <input type="checkbox" checked={learn} onChange={() => void toggle()} className="accent-indigo-500 w-3 h-3" />
+          learn
         </label>
         <input
           value={field.text}

@@ -50,8 +50,8 @@ export const SettingsView: React.FC = () => {
   const [editKey, setEditKey] = useState<string>('');
   const [editBaseUrl, setEditBaseUrl] = useState<string>('');
   const [editModel, setEditModel] = useState<string>('');
-  const [editRate, setEditRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '2' });
-  const [newAccRate, setNewAccRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '2' });
+  const [editRate, setEditRate] = useState<RateLimitValue>({ mode: 'learn', seconds: '2' });
+  const [newAccRate, setNewAccRate] = useState<RateLimitValue>({ mode: 'learn', seconds: '2' });
   // Gemini model suggestions (curated list first, replaced by live discovery results)
   const [geminiModels, setGeminiModels] = useState<{ name: string; status: string; note: string }[]>([]);
   const [groqModels, setGroqModels] = useState<{ name: string; status: string; note: string }[]>([]);
@@ -267,9 +267,8 @@ export const SettingsView: React.FC = () => {
     setEditKey('');
     setEditBaseUrl(acc.base_url || '');
     setEditModel(acc.default_model || '');
-    // one value: the fixed delay (manual) or the delay in use right now (automatic)
-    const shown = acc.rate_limit_delay_manual ? acc.rate_limit_delay_seconds : acc.rate_limit_delay_current ?? acc.rate_limit_delay_seconds;
-    setEditRate({ mode: acc.rate_limit_delay_manual ? 'manual' : 'auto', seconds: String(shown ?? 2) });
+    // one value: the delay in use right now (typed by hand or learned); learn mode is a separate switch
+    setEditRate({ mode: acc.rate_limit_delay_manual ? 'manual' : 'learn', seconds: String(acc.rate_limit_delay_seconds ?? 2) });
   };
 
   const handleEditAccountSubmit = async (e: React.FormEvent) => {
@@ -284,8 +283,7 @@ export const SettingsView: React.FC = () => {
       setStatusMsg({ type: 'success', text: 'Saving...' });
       const rate: Record<string, any> = {};
       const wasManual = !!editingAccount.rate_limit_delay_manual;
-      const before = wasManual ? editingAccount.rate_limit_delay_seconds : editingAccount.rate_limit_delay_current ?? editingAccount.rate_limit_delay_seconds;
-      if (delay !== before) rate.rate_limit_delay_seconds = delay;          // a new number overrides the current setting
+      if (delay !== editingAccount.rate_limit_delay_seconds) rate.rate_limit_delay_seconds = delay;     // a new number overrides the current one
       if ((editRate.mode === 'manual') !== wasManual) rate.rate_limit_delay_manual = editRate.mode === 'manual';
       const res = await api.updateFallbackAccount(editingAccount.id, {
         label: editLabel.trim() || undefined,
@@ -322,7 +320,7 @@ export const SettingsView: React.FC = () => {
         rate_limit_delay_seconds: newDelay,
         rate_limit_delay_manual: newAccRate.mode === 'manual',
       });
-      setNewAccRate({ mode: 'auto', seconds: '2' });
+      setNewAccRate({ mode: 'learn', seconds: '2' });
       setShowAddAccountModal(false);
       setNewAccLabel('');
       setNewAccKey('');
@@ -1021,10 +1019,7 @@ export const SettingsView: React.FC = () => {
               <RateLimitField
                 value={editRate}
                 onChange={setEditRate}
-                info={{
-                  current: editingAccount.rate_limit_delay_current,
-                  samples: editingAccount.rate_limit_samples,
-                }}
+                info={{ current: editingAccount.rate_limit_delay_current }}
               />
 
               <div className="flex justify-end gap-3 pt-3">

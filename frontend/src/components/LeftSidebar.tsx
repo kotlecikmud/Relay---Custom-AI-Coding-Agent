@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAppStore } from '../stores/useAppStore';
 import { api } from '../services/api';
 import { syncWorkspace } from '../utils/workspaceSync';
@@ -23,6 +23,13 @@ export const LeftSidebar: React.FC = () => {
   const [newSessionTitle, setNewSessionTitle] = useState('');
   const [showChangeRoot, setShowChangeRoot] = useState(false);
   const [showNewSession, setShowNewSession] = useState(false);
+
+  // The Git tab only makes sense when the project's ROOT folder is a Git repository (the backend does not look in parent folders).
+  // Unknown (status not loaded yet) is not "no repository", so the tab is only disabled once the status says so.
+  const gitDisabled = gitStatus?.is_git === false;
+  useEffect(() => {
+    if (gitDisabled && activeTab === 'git') setActiveTab('files');
+  }, [gitDisabled, activeTab]);
 
   const handleCreateSession = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,9 +156,14 @@ export const LeftSidebar: React.FC = () => {
           Files
         </button>
         <button
-          onClick={() => setActiveTab('git')}
+          onClick={() => { if (!gitDisabled) setActiveTab('git'); }}
+          disabled={gitDisabled}
+          aria-disabled={gitDisabled}
+          title={gitDisabled ? "No Git repository found in the project's root folder" : undefined}
           className={`flex-1 py-2 text-center border-b-2 font-medium transition-colors ${
-            activeTab === 'git' ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
+            gitDisabled
+              ? 'border-transparent text-slate-600 cursor-not-allowed'
+              : activeTab === 'git' ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'
           }`}
         >
           Git

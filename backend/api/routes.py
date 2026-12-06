@@ -873,9 +873,9 @@ def get_fallback_queue(db: DBSession = Depends(get_db)):
             "reset_at": acc.reset_at.isoformat() if acc.reset_at else None,
             "rate_limit_delay_seconds": acc.rate_limit_delay_seconds if acc.rate_limit_delay_seconds is not None else 2.0,
             "rate_limit_delay_manual": bool(acc.rate_limit_delay_manual),
-            # what is actually waited between calls right now (manual value, or the learned probe)
+            # what is actually waited between calls right now (the same number as above; learn mode lowers it over time)
             "rate_limit_delay_current": round(fallback_queue_manager.current_delay(acc), 3),
-            "rate_limit_samples": len(acc.rate_limit_samples or []),
+            "rate_limit_learn": not bool(acc.rate_limit_delay_manual),   # learn mode (the stored column is `manual` = learn OFF)
             **_account_stats(db, acc, accounts),
         })
     return result
@@ -959,7 +959,7 @@ async def create_fallback_account(req: ProviderAccountCreateRequest, db: DBSessi
     db.commit()
     db.refresh(acc)
     if req.rate_limit_delay_seconds is not None or req.rate_limit_delay_manual is not None:
-        fallback_queue_manager.apply_delay_setting(db, acc.id, req.rate_limit_delay_seconds, bool(req.rate_limit_delay_manual))
+        fallback_queue_manager.apply_delay_setting(db, acc.id, req.rate_limit_delay_seconds, learn=not bool(req.rate_limit_delay_manual))
         db.refresh(acc)
 
     response = {"status": "ok", "account_id": acc.id, "verified": None}
@@ -988,7 +988,9 @@ async def update_fallback_account(account_id: str, req: ProviderAccountUpdateReq
         acc.enabled = req.enabled
     db.flush()
     if req.rate_limit_delay_seconds is not None or req.rate_limit_delay_manual is not None:
-        fallback_queue_manager.apply_delay_setting(db, acc.id, req.rate_limit_delay_seconds, req.rate_limit_delay_manual)
+        fallback_queue_manager.apply_delay_setting(
+            db, acc.id, req.rate_limit_delay_seconds,
+            learn=None if req.rate_limit_delay_manual is None else not req.rate_limit_delay_manual)
     db.commit()
     response = {"status": "ok", "account_id": acc.id, "verified": None}
     # Changing the connection (key, URL, model) or re-enabling must prove the connection works again.

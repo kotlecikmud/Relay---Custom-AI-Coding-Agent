@@ -274,10 +274,10 @@ export interface ProviderAccountInfo {
   request_token_limit?: number | null;
   quota_used_percent: number | null; // null = the provider has not told us a limit yet (never a made-up number)
   quota_basis?: string | null;
-  rate_limit_delay_seconds?: number;      // the learned limit (median of the last good delays), or the manual value
-  rate_limit_delay_manual?: boolean;
+  rate_limit_delay_seconds?: number;      // the delay between two calls on this key (typed by hand, or probed/learned)
+  rate_limit_delay_manual?: boolean;      // stored form of learn mode: true = learn OFF (the delay is fixed)
+  rate_limit_learn?: boolean;             // learn mode: ON = the delay is probed (-0.1 s per 10 good calls); a rate limit adds 0.5 s and turns it OFF
   rate_limit_delay_current?: number;      // what is actually waited between calls right now
-  rate_limit_samples?: number;            // how many good calls the learned limit is based on (max 200)
 }
 
 export interface AccountModel {

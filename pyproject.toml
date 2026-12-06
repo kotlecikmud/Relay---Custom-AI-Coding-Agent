@@ -1,6 +1,6 @@
 [project]
 name = "autonomous-coding-agent"
-version = "3.0.0"
+version = "3.1.0"
 description = "Autonomous Multi-Model AI Coding Agent"
 readme = "README.md"
 requires-python = ">=3.12"

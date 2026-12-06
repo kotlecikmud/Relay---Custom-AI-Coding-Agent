@@ -206,6 +206,17 @@ export const RightPanel: React.FC = () => {
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<'chat' | 'notes' | 'console'>('chat');
+  // The session header (AI provider, mode, API key details) can be folded away to give the chat more room.
+  const [headerCollapsed, setHeaderCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem('relay.chatHeaderCollapsed') === '1'; } catch { return false; }
+  });
+  const toggleHeader = () => {
+    setHeaderCollapsed((prev) => {
+      const next = !prev;
+      try { localStorage.setItem('relay.chatHeaderCollapsed', next ? '1' : '0'); } catch { /* storage unavailable: just not remembered */ }
+      return next;
+    });
+  };
   const [consoleSearch, setConsoleSearch] = useState('');
   const [inputPrompt, setInputPrompt] = useState('');
   const [sending, setSending] = useState(false);
@@ -544,10 +555,26 @@ export const RightPanel: React.FC = () => {
       {/* Session Controls Header */}
       <div className="p-3 border-b border-slate-800 bg-slate-900/60 space-y-2">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-            <Bot className="w-4 h-4 text-indigo-400" />
-            <span>Autonomous Agent</span>
-          </div>
+          <button
+            type="button"
+            onClick={toggleHeader}
+            aria-expanded={!headerCollapsed}
+            title={headerCollapsed ? 'Show provider, mode and API key details' : 'Hide provider, mode and API key details'}
+            className="flex items-center gap-1.5 min-w-0 text-xs font-semibold text-slate-200 hover:text-white rounded transition-colors"
+          >
+            {headerCollapsed ? <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+            <Bot className="w-4 h-4 text-indigo-400 shrink-0" />
+            <span className="shrink-0">Autonomous Agent</span>
+            {headerCollapsed && (
+              <span className="font-normal text-[10px] text-slate-500 truncate">
+                {[
+                  activeSession?.provider,
+                  activeSession?.mode === '3d_modeling' ? '3D Modeling' : activeSession?.mode === 'advanced' ? 'Advanced' : 'Standard',
+                  currentAccount?.label,
+                ].filter(Boolean).join(' · ')}
+              </span>
+            )}
+          </button>
 
           <div className="flex items-center gap-2">
             {activeSession?.provider === 'mock' && (
@@ -565,6 +592,8 @@ export const RightPanel: React.FC = () => {
           </div>
         </div>
 
+        {!headerCollapsed && (
+          <>
         <div className="grid grid-cols-2 gap-2 text-xs">
           <div>
             <label className="text-[10px] uppercase font-semibold text-slate-500 block mb-0.5">AI Provider</label>
@@ -700,6 +729,8 @@ export const RightPanel: React.FC = () => {
               </div>
             ) : null}
           </div>
+        )}
+          </>
         )}
 
         {/* Task Status Bar if Active */}

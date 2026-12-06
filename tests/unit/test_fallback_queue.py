@@ -124,9 +124,9 @@ def test_rate_limit_learning_and_manual_update():
 
     db = SessionLocal()
     acc_updated = db.query(ProviderAccount).filter(ProviderAccount.id == acc_id).first()
-    # Delay should have increased above 2.0 (e.g. multiplied by backoff factor 1.5 + 1.0 -> 4.0)
-    assert acc_updated.rate_limit_delay_seconds > 2.0
-    assert acc_updated.rate_limit_delay_manual is False
+    # learn mode: +0.5 s and learn switches itself off
+    assert acc_updated.rate_limit_delay_seconds == 2.5
+    assert acc_updated.rate_limit_delay_manual is True
     db.close()
 
     # Now update manually via API settings endpoint
@@ -160,42 +160,55 @@ def _acc(acc_id):
     return a
 
 
-def test_one_delay_setting_changing_the_value_in_auto_mode_overrides_and_drops_samples():
+def test_typing_a_value_keeps_learn_mode_and_restarts_the_probe_from_it():
     acc_id = _new_acc(rate_limit_delay_seconds=2.0)
-    db = SessionLocal()
-    for _ in range(12):
-        fallback_queue_manager.record_call_success(db, acc_id)
-    db.close()
-    assert len(_acc(acc_id).rate_limit_samples) == 12
-    r = client.patch(f"/api/settings/fallback-queue/accounts/{acc_id}", json={"rate_limit_delay_seconds": 5.0})
-    assert r.status_code == 200
-    a = _acc(acc_id)
-    assert a.rate_limit_delay_manual is False                      # a bare value keeps the mode (still learning)
-    assert a.rate_limit_samples == [] and a.rate_limit_delay_seconds == 5.0 and a.rate_limit_probe_seconds == 5.0
-    db = SessionLocal(); assert fallback_queue_manager.current_delay(db.query(ProviderAccount).get(acc_id)) == 5.0; db.close()
-
-
-def test_switching_to_automatic_starts_from_the_saved_value_and_learns():
-    acc_id = _new_acc(rate_limit_delay_seconds=3.0, rate_limit_delay_manual=True)
-    assert _acc(acc_id).rate_limit_delay_manual is True
-    assert client.patch(f"/api/settings/fallback-queue/accounts/{acc_id}", json={"rate_limit_delay_manual": False}).status_code == 200
-    a = _acc(acc_id)
-    assert a.rate_limit_delay_manual is False and a.rate_limit_delay_seconds == 3.0 and a.rate_limit_probe_seconds == 3.0 and a.rate_limit_samples == []
     db = SessionLocal()
     for _ in range(10):
         fallback_queue_manager.record_call_success(db, acc_id)
     db.close()
-    assert _acc(acc_id).rate_limit_probe_seconds == 2.9            # learning: 10 good calls lower the probe by 0.1 s
+    assert _acc(acc_id).rate_limit_delay_seconds == 1.9              # learn: 10 good calls lower the delay by 0.1 s
+    r = client.patch(f"/api/settings/fallback-queue/accounts/{acc_id}", json={"rate_limit_delay_seconds": 5.0})
+    assert r.status_code == 200
+    a = _acc(acc_id)
+    assert a.rate_limit_delay_manual is False and a.rate_limit_delay_seconds == 5.0 and a.rate_limit_ok_streak == 0
+    db = SessionLocal(); assert fallback_queue_manager.current_delay(db.query(ProviderAccount).get(acc_id)) == 5.0; db.close()
 
 
-def test_manual_mode_value_stays_fixed_and_switching_to_manual_freezes_current_delay():
+def test_rate_limit_in_learn_mode_adds_half_a_second_and_turns_learn_off():
     acc_id = _new_acc(rate_limit_delay_seconds=2.0)
     db = SessionLocal(); fallback_queue_manager.mark_rate_limited(db, acc_id, "429", None); db.close()
-    in_use = _acc(acc_id).rate_limit_probe_seconds
-    assert in_use and in_use > 2.0
-    client.patch(f"/api/settings/fallback-queue/accounts/{acc_id}", json={"rate_limit_delay_manual": True})
     a = _acc(acc_id)
-    assert a.rate_limit_delay_manual is True and abs(a.rate_limit_delay_seconds - in_use) < 1e-6
+    assert a.rate_limit_delay_manual is True and a.rate_limit_delay_seconds == 2.5      # learned state
+    # a second rate limit on the frozen key changes nothing
+    db = SessionLocal(); fallback_queue_manager.mark_rate_limited(db, acc_id, "429", None); db.close()
+    assert _acc(acc_id).rate_limit_delay_seconds == 2.5
+    # quota exhaustion says nothing about spacing
+    acc2 = _new_acc(rate_limit_delay_seconds=2.0)
+    db = SessionLocal(); fallback_queue_manager.mark_rate_limited(db, acc2, "quota", None, kind="quota"); db.close()
+    b = _acc(acc2)
+    assert b.rate_limit_delay_manual is False and b.rate_limit_delay_seconds == 2.0
+
+
+def test_turning_learn_on_probes_from_the_saved_value():
+    acc_id = _new_acc(rate_limit_delay_seconds=3.0, rate_limit_delay_manual=True)
+    assert _acc(acc_id).rate_limit_delay_manual is True
+    assert client.patch(f"/api/settings/fallback-queue/accounts/{acc_id}", json={"rate_limit_delay_manual": False}).status_code == 200
+    a = _acc(acc_id)
+    assert a.rate_limit_delay_manual is False and a.rate_limit_delay_seconds == 3.0
+    db = SessionLocal()
+    for _ in range(10):
+        fallback_queue_manager.record_call_success(db, acc_id)
+    db.close()
+    assert _acc(acc_id).rate_limit_delay_seconds == 2.9
+
+
+def test_learn_off_keeps_the_typed_value_fixed():
+    acc_id = _new_acc(rate_limit_delay_seconds=2.0)
+    client.patch(f"/api/settings/fallback-queue/accounts/{acc_id}", json={"rate_limit_delay_manual": True})
     client.patch(f"/api/settings/fallback-queue/accounts/{acc_id}", json={"rate_limit_delay_seconds": 8.0})
+    db = SessionLocal()
+    for _ in range(25):
+        fallback_queue_manager.record_call_success(db, acc_id)
+    db.close()
     a = _acc(acc_id)
     assert a.rate_limit_delay_manual is True and a.rate_limit_delay_seconds == 8.0

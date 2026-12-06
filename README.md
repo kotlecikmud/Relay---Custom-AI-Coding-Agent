@@ -218,7 +218,11 @@ The tests that drive a real Ghidra are skipped unless `GHIDRA_INSTALL_DIR` is se
 
 ### Rate-limit delay (one setting per API key)
 
-Each key has **one** delay value and an *auto* switch. Typing a new number replaces the delay in use; in auto mode it also clears the learned samples, so learning restarts from that number. Switching to auto learns from the saved number; switching to manual freezes the delay currently in use.
+Each key has **one** delay value (seconds between two calls) and a **learn** switch.
+
+- **Learn on** - every 10 calls in a row without a rate limit lower the delay by 0.1 s. When a rate limit is detected, 0.5 s is added to the current value, learn switches itself **off** (the delay is now the learned state) and the next key takes over.
+- **Learn off** - the delay stays exactly as typed.
+- You can always type a value by hand (with learn on, the probe restarts from it) or switch learn on again (it probes from the saved value). Both work in the chat header and in Settings -> API keys.
 
 ### Export / import (everything configurable)
 
