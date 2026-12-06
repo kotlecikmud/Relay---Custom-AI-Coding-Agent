@@ -1,7 +1,30 @@
 {
   "schema": 1,
-  "unreleased": [],
   "entries": [
+    {
+      "version": "3.0.1",
+      "date": "2026-12-06",
+      "changes": [
+        {
+          "type": "fixed",
+          "en": "Rebuilt the missing client in api.ts from the backend routes in backend/api/updates.py and from how the components call it"
+        }
+      ]
+    },
+    {
+      "version": "3.0.0",
+      "date": "2026-12-06",
+      "title": {
+        "en": "3_1_1"
+      },
+      "changes": [
+        {
+          "type": "fixed",
+          "en": "fixed mambo jumbo with commits",
+          "pl": "naprawiono mambo jumbo z commitami"
+        }
+      ]
+    },
     {
       "version": "2.1.1",
       "date": "2026-12-04",
@@ -153,5 +176,6 @@
         }
       ]
     }
-  ]
+  ],
+  "unreleased": []
 }

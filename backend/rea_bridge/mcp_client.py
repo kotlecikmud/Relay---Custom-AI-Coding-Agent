@@ -33,8 +33,9 @@ class McpError(RuntimeError):
 
 class McpStdioClient:
     def __init__(self, command: List[str], cwd: Optional[str] = None, env: Optional[Dict[str, str]] = None,
-                 client_name: str = "relay", client_version: str = "1.0"):
+                 client_name: str = "relay", client_version: str = "1.0", missing_hint: Optional[str] = None):
         self.command = list(command)
+        self.missing_hint = missing_hint     # shown when the executable does not exist (default: the REA / Node.js hint)
         self.cwd = cwd
         self.env = env
         self.client_info = {"name": client_name, "version": client_version}
@@ -71,8 +72,8 @@ class McpStdioClient:
                 self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 cwd=self.cwd, env=self.env, text=True, encoding="utf-8", errors="replace", bufsize=1, **kwargs)
         except FileNotFoundError:
-            raise McpError(f"Could not start '{self.command[0]}': command not found. Install Node.js 22+ (it provides npx) "
-                           "or fix the command in Settings -> REA.")
+            raise McpError(f"Could not start '{self.command[0]}': command not found. "
+                           + (self.missing_hint or "Install Node.js 22+ (it provides npx) or fix the command in Settings -> REA."))
         except OSError as exc:
             raise McpError(f"Could not start the MCP server ({' '.join(self.command)}): {exc}")
         proc = self._proc

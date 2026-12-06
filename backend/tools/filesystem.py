@@ -13,6 +13,7 @@ from backend.tools.ignore_rules import (  # noqa: F401  (IGNORED_DIRECTORIES re-
     IGNORED_DIRECTORIES,
     GitignoreMatcher,
     classify_file,
+    MODEL_FILE_EXTENSIONS,
     is_ignored_directory,
     is_ignored_filename,
     looks_binary,
@@ -485,6 +486,8 @@ class FilesystemTools:
                 cmd.append("-F")
             for ig in sorted(IGNORED_DIRECTORIES):
                 cmd.extend(["-g", f"!**/{ig}/**"])
+            for ext in sorted(MODEL_FILE_EXTENSIONS):          # 3D / CAD files (some are ASCII: .obj .stl .step): never grepped as text
+                cmd.extend(["-g", f"!**/*{ext}"])
             cmd.extend(["-g", "!**/*.min.js", "-g", "!**/*.map", "-g", "!**/*.lock",
                         "-g", "!**/package-lock.json", "--max-columns", "300", "--max-filesize", "1M"])
             cmd.extend(["-e", pattern, str(target)])
@@ -516,7 +519,7 @@ class FilesystemTools:
             for root, dirs, files in os.walk(target):
                 dirs[:] = [d for d in dirs if not is_ignored_directory(d, Path(root))]
                 for file in files:
-                    if classify_file(file) is None:
+                    if classify_file(file) in (None, "model"):      # 3D / CAD files are never grepped as text
                         continue
                     fpath = Path(root) / file
                     try:

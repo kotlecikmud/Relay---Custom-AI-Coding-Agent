@@ -30,6 +30,33 @@ LOCAL_PROVIDERS = ("ollama", "lmstudio", "vllm", "local_qwen")
 _CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 CACHE_TTL_SECONDS = 300
 
+# Recommended local models for the "3D Modeling" session mode (Settings -> Local AI Setup). Facts checked against the upstream model cards / docs:
+#  - qwen2.5-coder, codellama, gemma3, qwen2.5vl are Ollama library tags (`ollama pull <id>`).
+#  - BlenderLLM (FreedomIntelligence/BlenderLLM, Apache-2.0, ~7.6B, Qwen2.5-Coder-7B base) writes bpy scripts; weights are safetensors on Hugging Face.
+#  - CAD-Coder (several unrelated releases) emits CadQuery Python, NOT SolidCraft commands or bpy, so it is listed as "specialist / advanced" only.
+# `tool_calling`: "yes" = works with Relay's agent loop directly; "check" = depends on the build, use the inference test in the wizard;
+# "no" = a plain generator (needs a tool-calling model in front of it).
+RECOMMENDED_3D_MODELS: List[Dict[str, Any]] = [
+    {"id": "qwen2.5-coder:14b", "name": "Qwen2.5-Coder 14B", "runtime": "ollama", "role": "Agent for SolidCraft batches and bpy scripts", "vision": False,
+     "tool_calling": "yes", "vram_gb": 10, "note": "Best default: dependable structured JSON and Python."},
+    {"id": "codellama:13b", "name": "CodeLlama 13B", "runtime": "ollama", "role": "Alternative code model", "vision": False,
+     "tool_calling": "no", "vram_gb": 9, "note": "Older; no native tool calling, so it is a weaker agent than Qwen2.5-Coder."},
+    {"id": "gemma3:12b", "name": "Gemma 3 12B", "runtime": "ollama", "role": "Vision: reads reference pictures and checks preview renders", "vision": True,
+     "tool_calling": "check", "vram_gb": 10, "note": "A session uses one model: pick it when pictures matter more than raw coding strength."},
+    {"id": "qwen2.5vl:7b", "name": "Qwen2.5-VL 7B", "runtime": "ollama", "role": "Smaller vision model", "vision": True,
+     "tool_calling": "check", "vram_gb": 8, "note": "Lighter option for sketches and renders on 8 GB cards."},
+    {"id": "FreedomIntelligence/BlenderLLM", "name": "BlenderLLM", "runtime": "openai-compatible", "role": "Specialist: writes Blender bpy scripts from text", "vision": False,
+     "tool_calling": "no", "vram_gb": 16, "source": "https://huggingface.co/FreedomIntelligence/BlenderLLM",
+     "serve": "vllm serve FreedomIntelligence/BlenderLLM --port 8000", "note": "Apache-2.0, ~7.6B parameters. Serve with vLLM (add it as a vLLM provider)."},
+    {"id": "CAD-Coder", "name": "CAD-Coder", "runtime": "openai-compatible", "role": "Research model: text / image to CadQuery code", "vision": True,
+     "tool_calling": "no", "vram_gb": 16, "source": "https://arxiv.org/abs/2505.14646",
+     "note": "Outputs CadQuery, not SolidCraft or bpy: it cannot drive the 3D tools. Releases share the name; check the model card first."},
+]
+
+
+def recommended_3d_models() -> List[Dict[str, Any]]:
+    return [dict(m) for m in RECOMMENDED_3D_MODELS]
+
 
 def _entry(model_id: str, *, kind: Optional[str] = None, status: str = "listed", note: str = "",
            context_window: Optional[int] = None, max_output: Optional[int] = None, owned_by: Optional[str] = None) -> Dict[str, Any]:

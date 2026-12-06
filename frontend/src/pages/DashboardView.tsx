@@ -17,10 +17,8 @@ import {
   FolderInput,
 } from 'lucide-react';
 import { ChangeRootModal } from '../components/ChangeRootModal';
-import { useI18n } from '../i18n';
 
 export const DashboardView: React.FC = () => {
-  const { t } = useI18n();
   const { projects, setProjects, setActiveProject, setCurrentView, setActiveSession, setSessions } = useAppStore();
 
   // Modal states
@@ -176,9 +174,9 @@ export const DashboardView: React.FC = () => {
         {/* Header with Title & "+ New Project" Button */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-6">
           <div>
-            <h1 className="text-3xl font-bold tracking-tight">{t('dash.title')}</h1>
+            <h1 className="text-3xl font-bold tracking-tight">AI Coding Workstation</h1>
             <p className="text-slate-400 mt-1 text-sm">
-              {t('dash.subtitle')}
+              Local-first autonomous software workstation with multi-model AI capabilities.
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -194,7 +192,7 @@ export const DashboardView: React.FC = () => {
               className="bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800 font-medium px-4 py-2.5 rounded-xl text-sm flex items-center gap-2 transition-all hover:scale-[1.02]"
             >
               <Upload className="w-4 h-4 text-indigo-400" />
-              <span>{t('dash.import')}</span>
+              <span>Import Project</span>
             </button>
             <button
               onClick={() => {
@@ -204,7 +202,7 @@ export const DashboardView: React.FC = () => {
               className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-4 py-2.5 rounded-xl text-sm flex items-center gap-2 shadow-lg shadow-indigo-600/20 transition-all hover:scale-[1.02]"
             >
               <Plus className="w-4 h-4" />
-              <span>{t('dash.new')}</span>
+              <span>+ New Project</span>
             </button>
           </div>
         </div>
@@ -222,7 +220,7 @@ export const DashboardView: React.FC = () => {
         <div>
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm uppercase tracking-wider font-semibold text-slate-400">
-              {t('dash.registered', { count: projects.length })}
+              Registered Projects ({projects.length})
             </h2>
           </div>
 
@@ -232,16 +230,16 @@ export const DashboardView: React.FC = () => {
                 <Folder className="w-6 h-6" />
               </div>
               <div>
-                <p className="text-slate-300 font-medium">{t('dash.empty.title')}</p>
+                <p className="text-slate-300 font-medium">No projects registered yet</p>
                 <p className="text-slate-500 text-xs mt-1">
-                  {t('dash.empty.hint')}
+                  Create an empty folder, import an existing workspace directory, or clone from Git.
                 </p>
               </div>
               <button
                 onClick={() => setShowCreateModal(true)}
                 className="inline-flex items-center gap-1.5 text-xs bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-4 py-2 rounded-lg transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" /> {t('dash.empty.cta')}
+                <Plus className="w-3.5 h-3.5" /> Create Your First Project
               </button>
             </div>
           ) : (

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting, LiveStatus, OpenFile, ViewMode, CompareBase, FileChange, PlanReview, LiveEdit } from '../types';
+import type { Project, Session, Message, Task, FileItem, GitStatus, UsageRecord, ProviderSetting, LiveStatus, OpenFile, ViewMode, CompareBase, FileChange, PlanReview, LiveEdit, Bridge3DStatus, Model3DResult } from '../types';
 
 interface AppState {
   // Navigation
@@ -53,6 +53,13 @@ interface AppState {
   plan: PlanReview | null;
   setPlan: (plan: PlanReview | null) => void;
   updatePlanStep: (stepNumber: number, status: string, note?: string) => void;
+
+  // 3D modeling mode: environment status (Blender / SolidCraft) and the newest build results (preview cards)
+  bridge3d: Bridge3DStatus | null;
+  setBridge3d: (status: Bridge3DStatus | null) => void;
+  models3d: Model3DResult[];
+  addModel3d: (result: Model3DResult) => void;
+  clearModels3d: () => void;
 
   // Edits being typed by the model right now, shown live in the chat
   liveEdits: LiveEdit[];
@@ -239,6 +246,12 @@ export const useAppStore = create<AppState>((set) => ({
           }
         : {}
     ),
+
+  bridge3d: null,
+  setBridge3d: (status) => set({ bridge3d: status }),
+  models3d: [],
+  addModel3d: (result) => set((state) => ({ models3d: [...state.models3d.filter((m) => m.id !== result.id), result].slice(-12) })),
+  clearModels3d: () => set({ models3d: [] }),
 
   liveEdits: [],
   upsertLiveEdit: (edit) =>

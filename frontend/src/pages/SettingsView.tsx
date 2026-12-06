@@ -5,12 +5,9 @@ import { AccountModels } from '../components/AccountModels';
 import { LocalAISetup } from '../components/LocalAISetup';
 import { GhidraSettings } from '../components/GhidraSettings';
 import { ReaSettings } from '../components/ReaSettings';
+import { Cad3DSettings } from '../components/Cad3DSettings';
 import { BundleSettings } from '../components/BundleSettings';
 import { StepLimitSettings } from '../components/StepLimitSettings';
-import { UpdatesSettings } from '../components/UpdatesSettings';
-import { LanguageCard } from '../components/LanguageSwitch';
-import { useI18n } from '../i18n';
-import { useUpdateStore } from '../stores/useUpdateStore';
 import { RateLimitField, parseDelay, type RateLimitValue } from '../components/RateLimitField';
 import {
   Check,
@@ -25,14 +22,8 @@ import {
   CheckCircle,
 } from 'lucide-react';
 
-type SettingsTab = 'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra' | 'rea' | 'bundle' | 'updates';
-
 export const SettingsView: React.FC = () => {
-  const { t } = useI18n();
-  const requestedTab = useUpdateStore((s) => s.settingsTab);
-  const clearRequestedTab = useUpdateStore((s) => s.setSettingsTab);
-  const [activeTab, setActiveTab] = useState<SettingsTab>((requestedTab as SettingsTab) || 'queue');
-  useEffect(() => { if (requestedTab) clearRequestedTab(null); }, [requestedTab, clearRequestedTab]);
+  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra' | 'rea' | 'cad3d' | 'bundle'>('queue');
 
   // Workspaces Directory State
   const [currentWorkspacesDir, setCurrentWorkspacesDir] = useState<string>('');
@@ -59,8 +50,8 @@ export const SettingsView: React.FC = () => {
   const [editKey, setEditKey] = useState<string>('');
   const [editBaseUrl, setEditBaseUrl] = useState<string>('');
   const [editModel, setEditModel] = useState<string>('');
-  const [editRate, setEditRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '2' });
-  const [newAccRate, setNewAccRate] = useState<RateLimitValue>({ mode: 'auto', seconds: '2' });
+  const [editRate, setEditRate] = useState<RateLimitValue>({ mode: 'learn', seconds: '2' });
+  const [newAccRate, setNewAccRate] = useState<RateLimitValue>({ mode: 'learn', seconds: '2' });
   // Gemini model suggestions (curated list first, replaced by live discovery results)
   const [geminiModels, setGeminiModels] = useState<{ name: string; status: string; note: string }[]>([]);
   const [groqModels, setGroqModels] = useState<{ name: string; status: string; note: string }[]>([]);
@@ -276,9 +267,8 @@ export const SettingsView: React.FC = () => {
     setEditKey('');
     setEditBaseUrl(acc.base_url || '');
     setEditModel(acc.default_model || '');
-    // one value: the fixed delay (manual) or the delay in use right now (automatic)
-    const shown = acc.rate_limit_delay_manual ? acc.rate_limit_delay_seconds : acc.rate_limit_delay_current ?? acc.rate_limit_delay_seconds;
-    setEditRate({ mode: acc.rate_limit_delay_manual ? 'manual' : 'auto', seconds: String(shown ?? 2) });
+    // one value: the delay in use right now (typed by hand or learned); learn mode is a separate switch
+    setEditRate({ mode: acc.rate_limit_delay_manual ? 'manual' : 'learn', seconds: String(acc.rate_limit_delay_seconds ?? 2) });
   };
 
   const handleEditAccountSubmit = async (e: React.FormEvent) => {
@@ -293,8 +283,7 @@ export const SettingsView: React.FC = () => {
       setStatusMsg({ type: 'success', text: 'Saving...' });
       const rate: Record<string, any> = {};
       const wasManual = !!editingAccount.rate_limit_delay_manual;
-      const before = wasManual ? editingAccount.rate_limit_delay_seconds : editingAccount.rate_limit_delay_current ?? editingAccount.rate_limit_delay_seconds;
-      if (delay !== before) rate.rate_limit_delay_seconds = delay;          // a new number overrides the current setting
+      if (delay !== editingAccount.rate_limit_delay_seconds) rate.rate_limit_delay_seconds = delay;     // a new number overrides the current one
       if ((editRate.mode === 'manual') !== wasManual) rate.rate_limit_delay_manual = editRate.mode === 'manual';
       const res = await api.updateFallbackAccount(editingAccount.id, {
         label: editLabel.trim() || undefined,
@@ -331,7 +320,7 @@ export const SettingsView: React.FC = () => {
         rate_limit_delay_seconds: newDelay,
         rate_limit_delay_manual: newAccRate.mode === 'manual',
       });
-      setNewAccRate({ mode: 'auto', seconds: '2' });
+      setNewAccRate({ mode: 'learn', seconds: '2' });
       setShowAddAccountModal(false);
       setNewAccLabel('');
       setNewAccKey('');
@@ -391,14 +380,14 @@ export const SettingsView: React.FC = () => {
         )}
 
         {/* Navigation Tabs */}
-        <div className="flex flex-wrap gap-x-4 gap-y-2 border-b border-slate-800 pb-3">
+        <div className="flex gap-4 border-b border-slate-800 pb-3">
           <button
             onClick={() => setActiveTab('queue')}
             className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
               activeTab === 'queue' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            {t('settings.tab.queue')} ({fallbackAccounts.length})
+            Global Fallback Queue ({fallbackAccounts.length})
           </button>
           <button
             onClick={() => setActiveTab('local-ai')}
@@ -406,7 +395,7 @@ export const SettingsView: React.FC = () => {
               activeTab === 'local-ai' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            {t('settings.tab.localAi')}
+            Local AI Setup
           </button>
           <button
             onClick={() => setActiveTab('ghidra')}
@@ -425,12 +414,20 @@ export const SettingsView: React.FC = () => {
             REA
           </button>
           <button
+            onClick={() => setActiveTab('cad3d')}
+            className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
+              activeTab === 'cad3d' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            3D Modeling
+          </button>
+          <button
             onClick={() => setActiveTab('workspaces')}
             className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
               activeTab === 'workspaces' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            {t('settings.tab.workspaces')}
+            Workspaces Directory
           </button>
           <button
             onClick={() => setActiveTab('bundle')}
@@ -438,7 +435,7 @@ export const SettingsView: React.FC = () => {
               activeTab === 'bundle' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            {t('settings.tab.bundle')}
+            Export / Import
           </button>
           <button
             onClick={() => setActiveTab('prompt')}
@@ -446,19 +443,9 @@ export const SettingsView: React.FC = () => {
               activeTab === 'prompt' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            {t('settings.tab.prompt')}
-          </button>
-          <button
-            onClick={() => setActiveTab('updates')}
-            className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
-              activeTab === 'updates' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            {t('settings.tab.updates')}
+            Agent Prompt & Rules
           </button>
         </div>
-
-        <LanguageCard />
 
         {/* Tab 1: Global Fallback Queue */}
         {activeTab === 'queue' && (
@@ -643,8 +630,8 @@ export const SettingsView: React.FC = () => {
 
         {activeTab === 'ghidra' && <GhidraSettings />}
         {activeTab === 'rea' && <ReaSettings />}
+        {activeTab === 'cad3d' && <Cad3DSettings />}
         {activeTab === 'bundle' && <BundleSettings />}
-        {activeTab === 'updates' && <UpdatesSettings />}
 
         {/* Tab 2: Workspaces Directory */}
         {activeTab === 'workspaces' && (
@@ -1032,10 +1019,7 @@ export const SettingsView: React.FC = () => {
               <RateLimitField
                 value={editRate}
                 onChange={setEditRate}
-                info={{
-                  current: editingAccount.rate_limit_delay_current,
-                  samples: editingAccount.rate_limit_samples,
-                }}
+                info={{ current: editingAccount.rate_limit_delay_current }}
               />
 
               <div className="flex justify-end gap-3 pt-3">

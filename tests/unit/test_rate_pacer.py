@@ -1,31 +1,33 @@
 from backend.providers import rate_pacer as rp
 
 
-def test_probe_goes_down_by_a_tenth_every_ten_good_calls():
+def test_delay_goes_down_by_a_tenth_every_ten_good_calls_in_learn_mode():
     s = rp.PacerState()
     for _ in range(30):
         rp.record_success(s)
-    assert s.probe == 1.7 and len(s.samples) == 30
+    assert s.delay == 1.7 and s.learn is True
 
 
-def test_rate_limit_adds_two_tenths_and_never_from_below_the_limit():
-    s = rp.PacerState()
-    for _ in range(30):
-        rp.record_success(s)
-    limit = s.limit
+def test_rate_limit_adds_half_a_second_and_turns_learn_off():
+    s = rp.PacerState(delay=1.7, streak=4)
     rp.record_rate_limit(s)
-    assert s.probe == round(max(1.7, limit) + 0.2, 3) and s.streak == 0
+    assert s.delay == 2.2 and s.learn is False and s.streak == 0
 
 
-def test_window_keeps_200_values_and_limit_is_their_median():
-    s = rp.PacerState()
-    for _ in range(500):
-        rp.record_success(s)
-    assert len(s.samples) == 200 and s.limit == rp.median(s.samples)
-
-
-def test_never_below_zero():
-    s = rp.PacerState(probe=0.05)
+def test_learned_state_is_frozen_until_learn_is_switched_on_again():
+    s = rp.PacerState(delay=2.0)
+    rp.record_rate_limit(s)
     for _ in range(50):
         rp.record_success(s)
-    assert s.probe == 0.0
+    rp.record_rate_limit(s)
+    assert s.delay == 2.5 and s.learn is False
+
+
+def test_never_below_zero_and_never_above_max():
+    s = rp.PacerState(delay=0.05)
+    for _ in range(50):
+        rp.record_success(s)
+    assert s.delay == 0.0
+    s = rp.PacerState(delay=rp.MAX_DELAY)
+    rp.record_rate_limit(s)
+    assert s.delay == rp.MAX_DELAY

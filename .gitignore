@@ -81,12 +81,6 @@ data/cache/*
 data/backups/*
 !data/backups/.gitkeep
 
-# Update system state (check cache, pending request, preferences) and temporary frontend builds
-data/update/*
-!data/update/.gitkeep
-frontend/dist-next/
-frontend/dist-prev/
-
 # ============================================================
 # Logs and temporary files
 # ============================================================

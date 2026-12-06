@@ -28,6 +28,7 @@ from backend.api.schemas import (
     TaskApprovalRequest,
     PlanDecisionRequest,
     GhidraConfigRequest,
+    Cad3DConfigRequest,
     ReaConfigRequest,
     FileSaveRequest,
     GitCommitRequest,
@@ -70,6 +71,7 @@ from backend.database.models import ProviderAccount
 from backend.providers import model_catalog
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import and_, or_
+import json
 import shutil
 import uuid
 import asyncio
@@ -308,7 +310,7 @@ async def update_project(project_id: str, req: ProjectUpdateRequest, background:
 
 
 # --- Sessions ---
-from backend.agent.modes import VALID_MODES, normalize_mode, ADVANCED
+from backend.agent.modes import VALID_MODES, normalize_mode, ADVANCED, MODELING_3D, normalize_engine_3d
 from backend.agent.documents import DocumentError, normalize_documents
 
 
@@ -322,7 +324,11 @@ def _session_mode_fields(req) -> dict:
         step_limit = clean_step_limit(req.step_limit)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"mode": mode, "unlimited_steps": bool(unlimited), "step_limit": step_limit}
+    try:
+        engine = normalize_engine_3d(getattr(req, "active_3d_engine", None))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"mode": mode, "unlimited_steps": bool(unlimited), "step_limit": step_limit, "active_3d_engine": engine}
 
 
 @router.get("/settings/step-limit")
@@ -444,6 +450,11 @@ def update_session(session_id: str, req: SessionUpdateRequest, db: DBSession = D
         if new_mode not in VALID_MODES:
             raise HTTPException(status_code=400, detail=f"mode must be one of {', '.join(VALID_MODES)}")
         session.mode = new_mode
+    if req.active_3d_engine is not None:
+        try:
+            session.active_3d_engine = normalize_engine_3d(req.active_3d_engine)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     if req.unlimited_steps is not None:
         session.unlimited_steps = bool(req.unlimited_steps)
         # A task that is already running notices the change at its next step (the loop re-reads the session each step).
@@ -862,9 +873,9 @@ def get_fallback_queue(db: DBSession = Depends(get_db)):
             "reset_at": acc.reset_at.isoformat() if acc.reset_at else None,
             "rate_limit_delay_seconds": acc.rate_limit_delay_seconds if acc.rate_limit_delay_seconds is not None else 2.0,
             "rate_limit_delay_manual": bool(acc.rate_limit_delay_manual),
-            # what is actually waited between calls right now (manual value, or the learned probe)
+            # what is actually waited between calls right now (the same number as above; learn mode lowers it over time)
             "rate_limit_delay_current": round(fallback_queue_manager.current_delay(acc), 3),
-            "rate_limit_samples": len(acc.rate_limit_samples or []),
+            "rate_limit_learn": not bool(acc.rate_limit_delay_manual),   # learn mode (the stored column is `manual` = learn OFF)
             **_account_stats(db, acc, accounts),
         })
     return result
@@ -948,7 +959,7 @@ async def create_fallback_account(req: ProviderAccountCreateRequest, db: DBSessi
     db.commit()
     db.refresh(acc)
     if req.rate_limit_delay_seconds is not None or req.rate_limit_delay_manual is not None:
-        fallback_queue_manager.apply_delay_setting(db, acc.id, req.rate_limit_delay_seconds, bool(req.rate_limit_delay_manual))
+        fallback_queue_manager.apply_delay_setting(db, acc.id, req.rate_limit_delay_seconds, learn=not bool(req.rate_limit_delay_manual))
         db.refresh(acc)
 
     response = {"status": "ok", "account_id": acc.id, "verified": None}
@@ -977,7 +988,9 @@ async def update_fallback_account(account_id: str, req: ProviderAccountUpdateReq
         acc.enabled = req.enabled
     db.flush()
     if req.rate_limit_delay_seconds is not None or req.rate_limit_delay_manual is not None:
-        fallback_queue_manager.apply_delay_setting(db, acc.id, req.rate_limit_delay_seconds, req.rate_limit_delay_manual)
+        fallback_queue_manager.apply_delay_setting(
+            db, acc.id, req.rate_limit_delay_seconds,
+            learn=None if req.rate_limit_delay_manual is None else not req.rate_limit_delay_manual)
     db.commit()
     response = {"status": "ok", "account_id": acc.id, "verified": None}
     # Changing the connection (key, URL, model) or re-enabling must prove the connection works again.
@@ -1421,3 +1434,84 @@ async def stop_agent_task(task_id: str, db: DBSession = Depends(get_db)):
     agent_manager.cancel(task_id)
     await _set_task_status(db, task_id, "Cancelled")
     return {"status": "stopped"}
+
+# --- 3D modeling (Blender / SolidCraft) ---
+@router.get("/3d/status")
+async def cad3d_status(db: DBSession = Depends(get_db)):
+    """Saved settings + cheap checks (binaries, versions, the Blender add-on port, the SolidCraft app channel) + the bridges that are running now."""
+    from backend.cad_3d_bridge.manager import load_config, diagnose, cad3d_manager, resolve_blender_mode
+    cfg = load_config(db)
+    info = await asyncio.to_thread(diagnose, cfg)
+    return {"config": cfg.to_public(), **info, "blender_effective_mode": await asyncio.to_thread(resolve_blender_mode, cfg),
+            "running": cad3d_manager.running_status()}
+
+
+@router.get("/3d/models")
+def cad3d_recommended_models():
+    """Recommended local models for 3D modeling (see providers/model_catalog.py for what each entry is and where it was verified)."""
+    return {"models": model_catalog.recommended_3d_models()}
+
+
+@router.post("/3d/configure")
+async def cad3d_configure(req: Cad3DConfigRequest, db: DBSession = Depends(get_db)):
+    from backend.cad_3d_bridge.manager import save_config, diagnose, Cad3DError
+    try:
+        cfg = save_config(db, req.model_dump(exclude_unset=True))
+    except (Cad3DError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"config": cfg.to_public(), **(await asyncio.to_thread(diagnose, cfg))}
+
+
+@router.post("/3d/test")
+async def cad3d_test(engine: str = Query(..., pattern="^(blender|solidcraft)$"), db: DBSession = Depends(get_db)):
+    """Starts the engine for real (SolidCraft MCP server / a headless Blender job / the Blender add-on connection). Can take a few seconds."""
+    from backend.cad_3d_bridge.manager import load_config
+    from backend.cad_3d_bridge.selftest import test_engine
+    return await asyncio.to_thread(test_engine, load_config(db), engine)
+
+
+@router.get("/3d/preview")
+def cad3d_preview(project_id: str = Query(...), path: str = Query(...), db: DBSession = Depends(get_db)):
+    """A preview PNG rendered by the 3D tools. Only files under <workspace>/.relay3d/previews/ are served."""
+    from fastapi.responses import FileResponse
+    proj = db.query(Project).filter(Project.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        target = security_manager.validate_workspace_path(Path(proj.path), path)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    rel = target.relative_to(Path(proj.path).resolve()).as_posix()
+    if not rel.startswith(".relay3d/previews/") or target.suffix.lower() != ".png" or not target.is_file():
+        raise HTTPException(status_code=404, detail="Preview not found")
+    return FileResponse(str(target), media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.post("/local-ai/pull")
+async def local_ai_pull(payload: dict):
+    """Download a model into Ollama (streams Ollama's NDJSON progress: {status, total, completed}). Body: {model, base_url?}."""
+    import re
+    import httpx
+    from fastapi.responses import StreamingResponse
+    model = str((payload or {}).get("model") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}", model):
+        raise HTTPException(status_code=400, detail="model must be an Ollama model name such as qwen2.5-coder:14b")
+    base = str((payload or {}).get("base_url") or settings.ollama_base_url).rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+
+    async def stream():
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0)) as client:
+                async with client.stream("POST", f"{base}/api/pull", json={"model": model, "stream": True}) as resp:
+                    if resp.status_code != 200:
+                        body = (await resp.aread()).decode("utf-8", "replace")[:300]
+                        yield (json.dumps({"error": f"Ollama answered HTTP {resp.status_code}: {body}"}) + "\n").encode()
+                        return
+                    async for line in resp.aiter_lines():
+                        if line.strip():
+                            yield (line + "\n").encode()
+        except httpx.HTTPError as exc:
+            yield (json.dumps({"error": f"Could not reach Ollama at {base} ({type(exc).__name__}). Is `ollama serve` running?"}) + "\n").encode()
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")

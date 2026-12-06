@@ -30,11 +30,14 @@ from backend.agent.autonomy import (
 from backend.tools.venv import venv_note
 from backend.agent.loop_guard import CallOutcome, LoopGuard, call_signature
 from backend.agent.advanced import AdvancedController, PlanDecision, context_budget_chars, read_document_tool, list_documents_tool
-from backend.agent.modes import is_advanced
+from backend.agent.modes import is_advanced, is_3d_modeling, normalize_engine_3d
 from backend.ghidra_bridge.manager import load_config as load_ghidra_config
 from backend.ghidra_bridge.tools import GhidraToolRunner
 from backend.rea_bridge.manager import load_config as load_rea_config
 from backend.rea_bridge.tools import ReaToolRunner, REA_SYSTEM_NOTE
+from backend.cad_3d_bridge.manager import load_config as load_cad3d_config
+from backend.cad_3d_bridge.tools import Cad3DToolRunner, cad3d_system_note
+from backend.cad_3d_bridge.preview import preview_attachments
 from backend.context.manager import ContextManager, AgentPromptSettings
 from backend.context.repo_index import RepoIndexStore
 from backend.api.sse import sse_manager
@@ -189,10 +192,22 @@ class AgentLoop:
             ghidra_cfg = load_ghidra_config(db)
             rea_cfg = load_rea_config(db)
             re_mode = is_advanced(session.mode)      # Advanced mode
+            # 3D modeling mode: Blender / SolidCraft tools, only when the integration is switched on in Settings
+            cad3d_cfg = load_cad3d_config(db)
+            cad3d_mode = is_3d_modeling(session.mode)
+            cad3d_engine: Optional[str] = None
+            cad3d_runner: Optional[Cad3DToolRunner] = None
+            if cad3d_mode and cad3d_cfg.enabled:
+                try:
+                    cad3d_engine = normalize_engine_3d(getattr(session, "active_3d_engine", None))
+                except ValueError:
+                    cad3d_engine = "auto"
+                cad3d_runner = Cad3DToolRunner(project.id, workspace_path, cad3d_cfg, cad3d_engine)
             tool_executor = ToolExecutor(
                 workspace_path,
                 ghidra=GhidraToolRunner(project.id, workspace_path, ghidra_cfg) if ghidra_cfg.enabled else None,
                 rea=ReaToolRunner(project.id, workspace_path, rea_cfg) if rea_cfg.enabled else None,
+                cad3d=cad3d_runner,
             )
 
             self._tool_executor = tool_executor
@@ -291,6 +306,10 @@ class AgentLoop:
                                    "binaries, so give ghidra_import the folder or glob.")
             if rea_cfg.enabled:
                 notes["rea"] = REA_SYSTEM_NOTE
+            if cad3d_mode:
+                notes["cad3d"] = (cad3d_system_note(cad3d_engine or "auto", cad3d_cfg.vision_feedback) if cad3d_runner else
+                                  "3D MODELING MODE is selected, but the 3D integration is switched off, so there are no 3D tools. Tell the user to enable it in "
+                                  "Settings -> 3D Modeling (Blender / SolidCraft paths), then continue with whatever can be done without it.")
             terminal_command_counts: Dict[str, int] = {}
             EXPLORE_TOOLS = {"search_files", "find_files", "list_dir"}
             MAX_AUTO_EXTENSIONS, AUTO_EXTEND_STEPS, PROGRESS_WINDOW = 2, 30, 15
@@ -611,7 +630,7 @@ class AgentLoop:
                 # Ask the model. The router picks the API key, retries, hands off to the next key/provider on
                 # quota / rate-limit / outage, and tells us when that happened.
                 tools_now = get_tool_definitions(ghidra_enabled=ghidra_cfg.enabled, re_mode=re_mode, rea_enabled=rea_cfg.enabled,
-                                                 documents=re_mode or bool(session_documents()))
+                                                 documents=re_mode or bool(session_documents()), cad3d_engine=cad3d_engine)
                 if counters["lockout"] > 0:
                     tools_now = [t for t in tools_now if t.name not in EXPLORE_TOOLS]
                     counters["lockout"] -= 1
@@ -1004,6 +1023,15 @@ class AgentLoop:
                             "tool_name": tc.name,
                             "error": err_text,
                         })
+
+                # 3D previews rendered by this round's tools: show the newest one to the model (vision-capable providers only get the picture;
+                # the numbers in the tool result are what a text-only model verifies against). Kept in memory, never written to the chat history.
+                if cad3d_runner is not None and cad3d_cfg.vision_feedback:
+                    previews = cad3d_runner.pop_previews()
+                    if previews:
+                        messages.append(preview_attachments(workspace_path, previews, messages))
+                elif cad3d_runner is not None:
+                    cad3d_runner.pop_previews()
 
                 # A file we keep failing to edit (or editing to no effect) would burn steps forever - essential with no step limit
                 stuck_edit = next(((p, s) for p, s in edit_streaks.items() if s[0] >= MAX_EDIT_STREAK), None)

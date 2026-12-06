@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { CheckCircle2, Circle, Loader2, RefreshCw, Server, Zap } from 'lucide-react';
+import { Cad3DModelPresets } from './Cad3DModelPresets';
 
 type Provider = 'ollama' | 'lmstudio';
 type Diagnostics = {
@@ -162,6 +163,12 @@ export const LocalAISetup: React.FC = () => {
       </div>}
       {message && <p className="text-sm text-slate-300">{message}</p>}
     </div>
+    <Cad3DModelPresets
+      provider={provider}
+      baseUrl={baseUrl}
+      installed={(diagnostics?.models || []).map((m) => m.id)}
+      onPulled={(model) => { setSelectedModel(model); setTestResult(null); scan(); }}
+    />
     <div className="rounded-2xl border border-slate-800 bg-slate-950 p-6 space-y-3">
       <h3 className="font-semibold">Manual installation guide</h3>
       <ol className="list-decimal space-y-2 pl-5 text-sm text-slate-300">

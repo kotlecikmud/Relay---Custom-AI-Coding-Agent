@@ -5,24 +5,9 @@ import { DashboardView } from './pages/DashboardView';
 import { SettingsView } from './pages/SettingsView';
 import { WorkspaceLayout } from './layouts/WorkspaceLayout';
 import { LayoutDashboard, Code, Settings } from 'lucide-react';
-import { useI18n } from './i18n';
-import { LanguageSwitch } from './components/LanguageSwitch';
-import { UpdateBanner } from './components/UpdateBanner';
-import { WhatsNewModal } from './components/WhatsNewModal';
-import { useUpdateStore } from './stores/useUpdateStore';
 
 export const App: React.FC = () => {
   const theme = useAppStore((state) => state.theme);
-  const { t, locale } = useI18n();
-  const refreshUpdates = useUpdateStore((s) => s.refresh);
-  const setSettingsTab = useUpdateStore((s) => s.setSettingsTab);
-  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
-  // Update status is cheap (local): refresh on start and every 10 minutes; the server checks GitHub on its own schedule.
-  useEffect(() => {
-    void refreshUpdates();
-    const id = window.setInterval(() => void refreshUpdates(), 10 * 60 * 1000);
-    return () => window.clearInterval(id);
-  }, [refreshUpdates]);
   useEffect(() => {
     document.body.className = `theme-${theme}`;
   }, [theme]);
@@ -59,7 +44,7 @@ export const App: React.FC = () => {
                 ? 'bg-indigo-600/20 text-indigo-400'
                 : 'text-slate-500 hover:text-slate-300 hover:bg-slate-900'
             }`}
-            title={t('nav.dashboard')}
+            title="Projects Dashboard"
           >
             <LayoutDashboard className="w-5 h-5" />
           </button>
@@ -77,14 +62,13 @@ export const App: React.FC = () => {
                 ? 'opacity-30 cursor-not-allowed text-slate-600'
                 : 'text-slate-500 hover:text-slate-300 hover:bg-slate-900'
             }`}
-            title={activeProject ? t('nav.workspace') : t('nav.workspaceLocked')}
+            title={activeProject ? 'Active Workspace' : 'Open a project first'}
           >
             <Code className="w-5 h-5" />
           </button>
         </div>
 
         <div className="flex flex-col items-center gap-3">
-          <LanguageSwitch />
           <button
             onClick={() => setCurrentView('settings')}
             className={`p-2.5 rounded-lg transition-colors ${
@@ -92,7 +76,7 @@ export const App: React.FC = () => {
                 ? 'bg-indigo-600/20 text-indigo-400'
                 : 'text-slate-500 hover:text-slate-300 hover:bg-slate-900'
             }`}
-            title={t('nav.settings')}
+            title="Settings & Credentials"
           >
             <Settings className="w-5 h-5" />
           </button>
@@ -101,12 +85,10 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col h-full overflow-hidden">
-        <UpdateBanner onOpen={() => { setSettingsTab('updates'); setCurrentView('settings'); }} />
         {currentView === 'dashboard' && <DashboardView />}
         {currentView === 'workspace' && <WorkspaceLayout />}
         {currentView === 'settings' && <SettingsView />}
       </div>
-      <WhatsNewModal />
     </div>
   );
 };

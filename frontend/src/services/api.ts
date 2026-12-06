@@ -1,5 +1,5 @@
 import type { DocumentAttachment, ImageAttachment } from '../types';
-import type { CheckResult, UpdateStatus, WhatsNew, UpdateError } from '../types/updates';
+import type { UpdateStatus, CheckResult, WhatsNew } from '../types/updates';
 
 const API_BASE = '/api';
 
@@ -32,42 +32,46 @@ async function fetchWithTimeout(url: string, ms: number, init: RequestInit = {})
   }
 }
 
-/** Error from the update API: carries the stable `code` the UI translates. */
+/**
+ * Error of the update API. The backend answers with `detail: { code, message, ...extra }` (a stable `code` the UI translates);
+ * everything besides code and message lands in `info` (for example `count` for "tasks_running", `files` for "local_changes").
+ */
 export class UpdateApiError extends Error {
   code: string;
-  info: UpdateError;
-  constructor(info: UpdateError) {
-    super(info.message || info.code);
-    this.code = info.code;
+  info: Record<string, unknown>;
+  status: number;
+  constructor(code: string, message: string, info: Record<string, unknown> = {}, status = 0) {
+    super(message || code);
+    this.name = 'UpdateApiError';
+    this.code = code;
     this.info = info;
+    this.status = status;
   }
 }
 
-async function updatesCall<T>(path: string, init?: RequestInit): Promise<T> {
+async function updateRequest<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/updates${path}`, init);
+    res = await fetch(`${API_BASE}${path}`, init);
   } catch {
-    throw new UpdateApiError({ code: 'offline', message: 'Server not reachable' });
+    throw new UpdateApiError('offline', 'The server did not answer.');
   }
   if (!res.ok) {
-    let info: UpdateError = { code: 'generic', message: res.statusText };
-    try {
-      const body = await res.json();
-      if (body?.detail && typeof body.detail === 'object') info = body.detail;
-      else if (typeof body?.detail === 'string') info = { code: 'generic', message: body.detail };
-    } catch {
-      /* no JSON body */
+    let detail: any = null;
+    try { detail = (await res.json())?.detail; } catch { /* no JSON body */ }
+    if (detail && typeof detail === 'object') {
+      const { code, message, ...info } = detail as Record<string, unknown>;
+      throw new UpdateApiError(String(code || 'generic'), String(message || res.statusText), info, res.status);
     }
-    throw new UpdateApiError(info);
+    throw new UpdateApiError('generic', typeof detail === 'string' ? detail : res.statusText, {}, res.status);
   }
-  return res.json();
+  return res.json() as Promise<T>;
 }
 
-const jsonPost = (body?: unknown): RequestInit => ({
-  method: 'POST',
+const jsonInit = (method: string, body?: unknown): RequestInit => ({
+  method,
   headers: { 'Content-Type': 'application/json' },
-  body: body === undefined ? undefined : JSON.stringify(body),
+  ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
 });
 
 /** Every part of a bundle can be chosen on its own. */
@@ -83,21 +87,6 @@ export interface BundleExportOptions {
 }
 
 export const api = {
-  // Updates
-  getUpdateStatus: () => updatesCall<UpdateStatus>('/status'),
-  checkForUpdates: () => updatesCall<CheckResult>('/check?force=true', jsonPost()),
-  installUpdate: (expected_sha?: string, force = false) =>
-    updatesCall<{ pending: unknown; restarting: boolean; manual_restart_required: boolean }>('/install', jsonPost({ expected_sha, force })),
-  setUpdatePrefs: (prefs: { auto_check?: boolean }) =>
-    updatesCall<UpdateStatus>('/prefs', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(prefs) }),
-  getWhatsNew: () => updatesCall<WhatsNew>('/whats-new'),
-  ackWhatsNew: () => updatesCall<{ ok: boolean }>('/whats-new/ack', jsonPost()),
-  dismissUpdateResult: () => updatesCall<{ ok: boolean }>('/dismiss-result', jsonPost()),
-  async getHealth(): Promise<{ status: string; version: string }> {
-    const res = await fetch(`${API_BASE}/health`);
-    return res.json();
-  },
-
   // Projects
   async getProjects() {
     const res = await fetch(`${API_BASE}/projects`);
@@ -230,6 +219,53 @@ export const api = {
     return parseOrThrow(await fetch(`${API_BASE}/ghidra/test`, { method: 'POST' }));
   },
   // REA (Reverse Engineer Anything) integration
+  // 3D modeling (Blender / SolidCraft)
+  async get3dStatus() {
+    return parseOrThrow(await fetch(`${API_BASE}/3d/status`));
+  },
+  async save3dConfig(data: Record<string, any>) {
+    const res = await fetch(`${API_BASE}/3d/configure`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
+  async test3dEngine(engine: 'blender' | 'solidcraft') {
+    // starts the real program (a headless Blender job can take a while)
+    return parseOrThrow(await fetchWithTimeout(`${API_BASE}/3d/test?engine=${engine}`, 180_000, { method: 'POST' }));
+  },
+  async get3dModels() {
+    return parseOrThrow(await fetch(`${API_BASE}/3d/models`));
+  },
+  preview3dUrl(projectId: string, path: string) {
+    return `${API_BASE}/3d/preview?project_id=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`;
+  },
+  /** Downloads a model into Ollama and reports Ollama's progress lines ({status, total, completed} or {error}). */
+  async pullOllamaModel(model: string, onProgress: (p: { status?: string; total?: number; completed?: number; error?: string }) => void, baseUrl?: string) {
+    const res = await fetch(`${API_BASE}/local-ai/pull`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, base_url: baseUrl || undefined }),
+    });
+    if (!res.ok || !res.body) throw new Error(`${res.status} ${res.statusText}`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        try { onProgress(JSON.parse(line)); } catch { /* ignore a partial line */ }
+      }
+    }
+  },
+
   async getReaConfig() {
     return parseOrThrow(await fetch(`${API_BASE}/rea/config`));
   },
@@ -526,5 +562,34 @@ export const api = {
       method: 'POST',
     });
     return parseOrThrow(res);
+  },
+  // Updates
+  getHealth() {
+    return updateRequest<{ status: string; version: string }>('/health', { cache: 'no-store' });
+  },
+  getUpdateStatus() {
+    return updateRequest<UpdateStatus>('/updates/status', { cache: 'no-store' });
+  },
+  checkForUpdates() {
+    return updateRequest<CheckResult>('/updates/check?force=true', jsonInit('POST'));
+  },
+  installUpdate(expectedSha?: string, force: boolean = false) {
+    return updateRequest<{ pending: unknown; restarting: boolean; manual_restart_required: boolean }>(
+      '/updates/install', jsonInit('POST', { expected_sha: expectedSha ?? null, force }));
+  },
+  cancelUpdate() {
+    return updateRequest<{ ok: boolean }>('/updates/cancel', jsonInit('POST'));
+  },
+  setUpdatePrefs(prefs: { auto_check?: boolean }) {
+    return updateRequest<UpdateStatus>('/updates/prefs', jsonInit('PUT', prefs));
+  },
+  getWhatsNew() {
+    return updateRequest<WhatsNew>('/updates/whats-new', { cache: 'no-store' });
+  },
+  ackWhatsNew() {
+    return updateRequest<{ ok: boolean }>('/updates/whats-new/ack', jsonInit('POST'));
+  },
+  dismissUpdateResult() {
+    return updateRequest<{ ok: boolean }>('/updates/dismiss-result', jsonInit('POST'));
   },
 };

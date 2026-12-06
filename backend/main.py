@@ -26,9 +26,6 @@ from fastapi.responses import FileResponse, StreamingResponse
 from backend.database.models import init_db
 from backend.api.routes import router as api_router
 from backend.api.bundle import router as bundle_router
-from backend.api.updates import router as updates_router, auto_check_loop
-from backend.updater import runtime as updater_runtime
-from backend.updater.version import read_version
 from backend.api.sse import sse_manager
 from backend.config.settings import settings
 
@@ -37,10 +34,7 @@ from backend.config.settings import settings
 async def lifespan(_app: FastAPI):
     # Startup
     init_db()
-    import asyncio
-    checker = asyncio.create_task(auto_check_loop())
     yield
-    checker.cancel()
     # Stop Ghidra worker processes (JVMs) so none are left running after the server exits
     try:
         from backend.ghidra_bridge.manager import ghidra_manager
@@ -53,12 +47,18 @@ async def lifespan(_app: FastAPI):
         await rea_manager.stop_all()
     except Exception:
         pass
+    # Stop SolidCraft / Blender MCP servers so none are left running after the server exits
+    try:
+        from backend.cad_3d_bridge.manager import cad3d_manager
+        await cad3d_manager.stop_all()
+    except Exception:
+        pass
 
 
 app = FastAPI(
     title="Autonomous Multi-Model AI Coding Agent",
     description="Local-first autonomous software development workstation",
-    version=read_version(),
+    version="0.1.0",
     lifespan=lifespan,
 )
 
@@ -74,7 +74,6 @@ app.add_middleware(
 # Include REST routes
 app.include_router(api_router)
 app.include_router(bundle_router)
-app.include_router(updates_router)
 
 # SSE endpoint
 @app.get("/events/{session_id}")
@@ -156,7 +155,7 @@ if __name__ == "__main__":
     local_ip = get_local_ip()
 
     print("\n" + "=" * 64)
-    print(f"  🚀 Relay {read_version()} - AI Coding Agent Server Starting...")
+    print("  🚀 SelfImprovement AI Coding Agent Server Starting...")
     print(f"  • Local:      http://localhost:{port}")
     print(f"  • Loopback:   http://127.0.0.1:{port}")
     if host == "0.0.0.0" or host == "":
@@ -165,19 +164,11 @@ if __name__ == "__main__":
         print(f"  • Bind Host:  http://{host}:{port}")
     print("=" * 64 + "\n")
 
-    if os.environ.get("RELAY_SUPERVISED") == "1":
-        # Started by scripts/run_server.py: no auto-reload (files may change during an update) and the API can
-        # stop the server gracefully, making this process exit with code 75 so the supervisor applies the update.
-        server = uvicorn.Server(uvicorn.Config(app, host=host, port=port))
-        updater_runtime.server = server
-        server.run()
-        sys.exit(updater_runtime.exit_code)
-    else:
-        uvicorn.run(
-            "backend.main:app",
-            host=host,
-            port=port,
-            reload=True,
-            # Only watch backend code, so writes to data/ (logs, DB, workspaces) don't trigger reloads
-            reload_dirs=[str(_repo_root / "backend")],
-        )
+    uvicorn.run(
+        "backend.main:app",
+        host=host,
+        port=port,
+        reload=True,
+        # Only watch backend code, so writes to data/ (logs, DB, workspaces) don't trigger reloads
+        reload_dirs=[str(_repo_root / "backend")],
+    )

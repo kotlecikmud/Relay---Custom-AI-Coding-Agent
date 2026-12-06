@@ -21,7 +21,7 @@ from backend.providers.gemini_models import discover_text_models, order_candidat
 from backend.providers import groq_models
 from backend.providers.errors import classify_error
 from backend.providers.rate_pacer import (
-    DEFAULT_DELAY, MAX_DELAY, PacerState, record_rate_limit, record_success,
+    DEFAULT_DELAY, MAX_DELAY, PacerState, clamp, record_rate_limit, record_success,
 )
 
 VERIFY_PROMPT = "what is 2+2"
@@ -123,103 +123,72 @@ class FallbackQueueManager:
 
     @staticmethod
     def _pacer_state(acc: ProviderAccount) -> PacerState:
-        return PacerState.from_columns(
-            acc.rate_limit_samples, acc.rate_limit_probe_seconds, acc.rate_limit_ok_streak,
-            acc.rate_limit_delay_seconds if acc.rate_limit_samples else None,
-        )
+        """The key's pacing as one pure state: the delay, whether learn mode is on, and the good-call streak."""
+        delay = acc.rate_limit_delay_seconds if acc.rate_limit_delay_seconds is not None else DEFAULT_DELAY
+        return PacerState(delay=clamp(delay), learn=not acc.rate_limit_delay_manual, streak=int(acc.rate_limit_ok_streak or 0))
 
     @staticmethod
     def _store_pacer_state(acc: ProviderAccount, state: PacerState) -> None:
-        acc.rate_limit_samples = list(state.samples)
-        acc.rate_limit_probe_seconds = state.probe
+        acc.rate_limit_delay_seconds = state.delay
+        acc.rate_limit_delay_manual = not state.learn      # column name kept for compatibility: manual == learn OFF
         acc.rate_limit_ok_streak = state.streak
-        # The key's limit is the median of the last 200 delays that did not trigger a rate limit.
-        # Until there is a sample, the limit shown is simply the delay in use.
-        acc.rate_limit_delay_seconds = state.limit if state.limit is not None else state.delay
         acc.rate_limit_delay_updated_at = get_utc_now()
 
     def current_delay(self, acc: ProviderAccount) -> float:
-        """Seconds to wait between two calls on this key: the manual value, or the learned probe."""
-        if acc.rate_limit_delay_manual:
-            return max(0.0, float(acc.rate_limit_delay_seconds or 0.0))
-        state = self._pacer_state(acc)
-        if state.probe is None and not state.samples:
-            # nothing learned yet: use whatever the column holds (2.0 for a new key)
-            return max(0.0, float(acc.rate_limit_delay_seconds if acc.rate_limit_delay_seconds is not None else DEFAULT_DELAY))
-        return state.delay
+        """Seconds to wait between two calls on this key (the same number whether learn mode is on or off)."""
+        return self._pacer_state(acc).delay
 
     def mark_rate_limited(self, db: Session, account_id: str, reason: str, reset_at: Optional[datetime] = None,
                           kind: str = "rate_limit"):
-        """Park the key until `reset_at`. A genuine rate limit (kind="rate_limit") also teaches the pacer: +0.2 s.
-        Quota exhaustion and outages say nothing about call spacing, so they leave the learned delay alone."""
+        """Park the key until `reset_at`. A genuine rate limit (kind="rate_limit") on a key in learn mode adds 0.5 s to its
+        delay and switches learn mode off (the learned state); the caller then moves on to the next key.
+        Quota exhaustion and outages say nothing about call spacing, so they leave the delay alone."""
         acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
         if acc:
             acc.status = "rate_limited"
             acc.rate_limit_reason = reason[:1000]
             acc.reset_at = reset_at
-            if kind == "rate_limit" and not acc.rate_limit_delay_manual:
-                state = self._pacer_state(acc)
-                if state.probe is None and not state.samples and acc.rate_limit_delay_seconds:
-                    state.probe = float(acc.rate_limit_delay_seconds)
-                self._store_pacer_state(acc, record_rate_limit(state))
+            if kind == "rate_limit":
+                self._store_pacer_state(acc, record_rate_limit(self._pacer_state(acc)))
             db.commit()
 
     def record_call_success(self, db: Session, account_id: str, delay_used: Optional[float] = None):
-        """A call went through without a rate limit: remember the delay it used (median window) and maybe probe lower."""
+        """A call went through without a rate limit: in learn mode every 10th one lowers the delay by 0.1 s."""
         acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
         if not acc or acc.rate_limit_delay_manual:
             return
-        state = self._pacer_state(acc)
-        if state.probe is None and not state.samples and acc.rate_limit_delay_seconds is not None:
-            state.probe = float(acc.rate_limit_delay_seconds)
-        self._store_pacer_state(acc, record_success(state, delay_used))
+        self._store_pacer_state(acc, record_success(self._pacer_state(acc)))
         db.commit()
 
     def apply_delay_setting(self, db: Session, account_id: str, seconds: Optional[float] = None,
-                            manual: Optional[bool] = None) -> None:
+                            learn: Optional[bool] = None) -> None:
         """
-        THE one pacing setting of a key: a delay in seconds plus a switch (learn it automatically / keep it fixed).
+        THE pacing setting of a key: a delay in seconds plus the learn switch.
 
-        * a value in AUTOMATIC mode overrides what is in use right now and drops every learned sample, so the learning
-          restarts from exactly that value;
-        * a value in MANUAL mode is simply the fixed delay;
-        * switching to AUTOMATIC starts learning from the value that is currently saved (or the value sent along);
-        * switching to MANUAL freezes the delay that is in use right now (or the value sent along).
-        The mode only changes when `manual` is given; a bare value keeps the current mode.
+        * `seconds` sets the delay by hand (the mode is unchanged: with learn ON the probe restarts from that value);
+        * `learn=True` turns learn mode on and probes from the saved (or the given) value;
+        * `learn=False` turns it off and keeps the delay as it is (or the given one).
         """
         acc = db.query(ProviderAccount).filter(ProviderAccount.id == account_id).first()
         if not acc:
             return
-        was_manual = bool(acc.rate_limit_delay_manual)
-        target_manual = was_manual if manual is None else bool(manual)
+        state = self._pacer_state(acc)
         if seconds is not None:
-            value = max(0.0, min(MAX_DELAY, float(seconds)))
-        elif target_manual and not was_manual:
-            value = max(0.0, min(MAX_DELAY, self.current_delay(acc)))      # freeze what is being used now
-        else:
-            value = max(0.0, min(MAX_DELAY, float(acc.rate_limit_delay_seconds if acc.rate_limit_delay_seconds is not None else DEFAULT_DELAY)))
-        acc.rate_limit_delay_manual = target_manual
-        acc.rate_limit_delay_seconds = value
-        if target_manual:
-            acc.rate_limit_samples = []
-            acc.rate_limit_probe_seconds = None
-            acc.rate_limit_ok_streak = 0
-        elif seconds is not None or was_manual:
-            # automatic: (re)start learning from the saved value; old samples would pull the median away from it
-            acc.rate_limit_samples = []
-            acc.rate_limit_probe_seconds = value
-            acc.rate_limit_ok_streak = 0
-        elif acc.rate_limit_probe_seconds is None:
-            acc.rate_limit_probe_seconds = value
-        acc.rate_limit_delay_updated_at = get_utc_now()
+            state.delay = clamp(seconds)
+            state.streak = 0
+        if learn is not None:
+            if learn and not state.learn:
+                state.streak = 0
+            state.learn = bool(learn)
+        self._store_pacer_state(acc, state)
         db.commit()
 
     # kept as thin wrappers so older callers keep working
     def set_manual_delay(self, db: Session, account_id: str, seconds: float):
-        self.apply_delay_setting(db, account_id, seconds, True)
+        self.apply_delay_setting(db, account_id, seconds, learn=False)
 
     def set_auto_delay(self, db: Session, account_id: str, start_seconds: Optional[float] = None):
-        self.apply_delay_setting(db, account_id, start_seconds, False)
+        self.apply_delay_setting(db, account_id, start_seconds, learn=True)
 
     async def enforce_delay(self, db: Session, account_id: str) -> float:
         """Wait until the key's delay since its previous call has passed. Returns the delay that was applied

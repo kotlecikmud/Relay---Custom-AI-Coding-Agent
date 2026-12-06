@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { toModel3dResult } from '../components/Model3DPreviews';
 import { useAppStore } from '../stores/useAppStore';
 import { api } from '../services/api';
 import { syncWorkspace } from '../utils/workspaceSync';
@@ -302,6 +303,9 @@ export const WorkspaceLayout: React.FC = () => {
       try {
         const d = JSON.parse(e.data);
         if (d.tool_name === 'git_commit') invalidateGitBases();
+        // 3D modeling: a build that rendered a preview becomes a thumbnail card in the chat
+        const model3d = toModel3dResult(d.tool_call_id, d.tool_name, d.result);
+        if (model3d) useAppStore.getState().addModel3d(model3d);
         if (d.tool_name === 'edit_file' || d.tool_name === 'write_file') {
           const mode = d.result?.match_mode;
           const note = d.result?.status === 'unchanged' ? 'no change' : mode && !String(mode).startsWith('exact') ? `matched: ${String(mode).replace(/_/g, ' ')}` : undefined;

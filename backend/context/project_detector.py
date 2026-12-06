@@ -2,7 +2,8 @@ import os
 from pathlib import Path
 from typing import Dict, Any
 from backend.vcs.manager import GitManager
-from backend.tools.ignore_rules import is_ignored_directory, is_ignored_filename
+from backend.tools.ignore_rules import is_ignored_directory, is_ignored_filename, MODEL_FILE_EXTENSIONS
+from backend.context.model_files import describe_model_file
 
 FRAMEWORK_SIGNATURES = {
     "package.json": ("Node.js / JavaScript / TypeScript", ["npm", "react", "vue", "next", "vite", "express"]),
@@ -43,6 +44,7 @@ class ProjectDetector:
         instructions = []
         tests_found = []
         entry_points = []
+        models_3d = []
 
         # Check for AGENTS.md, README.md, etc.
         for doc in ["AGENTS.md", "README.md", "CONTRIBUTING.md"]:
@@ -64,6 +66,13 @@ class ProjectDetector:
                 ext = Path(file).suffix
                 if ext in LANGUAGE_EXTENSIONS:
                     languages.add(LANGUAGE_EXTENSIONS[ext])
+
+                # 3D / CAD files: described from the header and the .3d.json sidecar, never decoded as text
+                if ext.lower() in (".blend", ".sc"):
+                    languages.add("3D modeling (Blender)" if ext.lower() == ".blend" else "3D modeling (SolidCraft)")
+                if ext.lower() in MODEL_FILE_EXTENSIONS and len(models_3d) < 30:
+                    models_3d.append({"path": str((Path(root) / file).relative_to(path)).replace(os.sep, "/"),
+                                      "facts": describe_model_file(Path(root) / file)})
 
                 # Check framework files
                 if file in FRAMEWORK_SIGNATURES:
@@ -100,5 +109,6 @@ class ProjectDetector:
             "frameworks": sorted(list(frameworks)),
             "entry_points": entry_points[:10],
             "tests_found": tests_found[:20],
+            "models_3d": models_3d,
             "instructions": instructions,
         }

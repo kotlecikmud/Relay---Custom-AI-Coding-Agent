@@ -53,42 +53,6 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 Open your browser at `http://localhost:8000`.
 
-## Updates, versions and releases
-
-Relay updates itself from GitHub. Two branches, one rule: **developers push to `dev`, users follow `release`.**
-
-```
-developer ── upload.bat ──> dev ── GitHub Actions: validate, test, build ──> release (+ update-manifest.json, tag vX.Y.Z)
-user's Relay ── checks `release` every few hours ── banner "Relay X.Y.Z is available" ── Install ── restart ── "What's new"
-```
-
-### For users
-- Install: `git clone --branch release https://github.com/kotlecikmud/Relay---Custom-AI-Coding-Agent.git`, then `setup.bat` and `start.bat`.
-  An existing clone on another branch is switched to `release` by `setup.bat`.
-- A banner appears when a newer version exists. **Settings -> Updates** shows the release notes, the **Install update** button and the auto-check switch.
-  Press install: Relay restarts, applies the update and reloads the page; a **What's new** window shows the changelog entries since your previous version (Polish or English, following the interface language).
-- Interface language: EN / PL switch in the left bar or **Settings**. Text without a translation yet falls back to English.
-- `start.bat` runs `scripts/run_server.py` (a small supervisor). Without it an update is verified and queued, then installed on the next `start.bat`.
-- Offline / command line: `python scripts/relay_update.py --check` or `--apply`.
-
-### What happens during an update (and why it is safe)
-1. **Fetch** the `release` branch into a separate ref (`refs/relay/update`); the working tree is untouched.
-2. **Verify**: the fetched commit SHA must equal the SHA reported by the GitHub API; every file in the commit must match the SHA-256 in `update-manifest.json` (nothing added, missing or altered; no symlinks / unsafe paths); `VERSION`, manifest and `CHANGELOG.json` must agree; the version must be newer. Locally modified tracked files block the update.
-3. **Back up** the configuration to `data/backups/update-<time>-v<old>/`: `.env` (its `SECRET_KEY` decrypts stored API keys), a consistent copy of the SQLite database, and the files in `data/`. Only the newest 2 backups are kept.
-4. **Apply** with `git reset --keep`, run `pip install` if `requirements.txt` changed, `npm install` if the lock file changed, and rebuild the frontend into a temporary folder that replaces `dist` only on success.
-5. **Health check**: the new version must answer `/api/health` with the new version number. If it does not (or any step fails) the old commit, the old frontend and the backed-up configuration are restored automatically and the app shows what failed.
-
-Honest limits: the checks prove that what you received is exactly what the `release` branch contains and that the branch is consistent; they do not defend against someone who can write to your `release` branch. Protect it (below). The updater of the *installed* version applies the update, so a bug in an old updater is fixed only after one manual update.
-
-### For the developer
-- Work normally; run `upload.bat`. It always pushes to `dev` (it switches to / creates `dev`, and refuses to run on `release`).
-- It asks whether the push is a **release** (patch / minor / major) and collects changelog lines in English and Polish; this bumps `VERSION`, `pyproject.toml`, `frontend/package.json`, updates `CHANGELOG.json` and regenerates `CHANGELOG.md`. Answer `n` to upload without releasing.
-- GitHub Actions (`.github/workflows/release.yml`) validates, runs `pytest` and the frontend build, and - only if `VERSION` has no tag yet - commits the tree (without `.github/` and `upload.bat`) plus `update-manifest.json` to `release`, tags `vX.Y.Z` and creates a GitHub Release with the notes.
-- Other commands: `python scripts/release.py note --type fixed --en "..." --pl "..."` (queue a note), `bump`, `validate`, `notes --lang pl`.
-- One-time GitHub setup: *Settings -> Actions -> General -> Workflow permissions -> Read and write*; *Settings -> Branches*: protect `release` (only Actions may push, no force-push). Optionally set the repository variable names via env: `RELAY_UPDATE_REPO`, `RELAY_UPDATE_BRANCH`, `RELAY_UPDATE_TOKEN` (private repo).
-- Files: `VERSION` (single source of truth), `CHANGELOG.json` (source) -> `CHANGELOG.md` (generated), `.gitattributes` (`* -text`, so hashes are identical on every machine).
-- Developer checkouts (branch `dev`) never update themselves.
-
 ## REA (Reverse Engineer Anything) integration
 
 Relay can drive [REA](https://github.com/morluto/rea), an MCP server for reverse engineering native binaries, Electron / JavaScript
@@ -109,6 +73,33 @@ stopped when Relay exits (`backend/rea_bridge/`: a small stdio MCP client, confi
 drives a debugger / device, or edits the analysis database), when the tool is unknown, or when an argument is an absolute path outside the
 workspace. *Autonomous* mode does not ask. The agent is told to treat REA output as untrusted data, since it originates from the analysed
 target. REA reads files by absolute path anywhere on the host, so enable it only for projects you trust the agent with.
+
+## 3D Modeling mode (SolidCraft & Blender)
+
+A third chat mode next to Standard and Advanced: **Mode → 3D Modeling**. The agent builds parametric CAD parts with
+[SolidCraft](https://github.com/tangency-labs/solidcraft) and meshes / scenes with [Blender](https://www.blender.org/), then checks its own work from
+measurements and a rendered preview. It is off until you enable it in **Settings → 3D Modeling** (either engine alone is enough).
+
+| | SolidCraft | Blender |
+| --- | --- | --- |
+| Good for | mechanical parts, enclosures, exact millimetres, later parameter changes | organic shapes, meshes, materials, lighting, scenes |
+| Files | `.sc` (+ STEP, STL, 3MF, IGES, OBJ, GLB exports) | `.blend` (+ STL, OBJ, GLB, FBX exports) |
+| How Relay drives it | `solidcraft-cli mcp` (MCP over stdio): `batch` with rollback and `expect`, `set_parameter`, `measure`, `screenshot` | `blender --background` running a `bpy` job (default), or a running Blender through the `mcp-for-blender` add-on (`uvx mcp-for-blender`, port 9876) |
+| Needs | the SolidCraft CLI | Blender 3.0+ (live mode also `uv` and the add-on) |
+
+* **Agent tools** (only in this mode, only when enabled): `create_/modify_solidcraft_project`, `create_/modify_blender_project`, `inspect_3d_project`,
+  `cad3d_list`, `solidcraft_commands` (the live command catalog, so no command ids are baked into Relay) and `delete_3d_project`.
+* **Self-verification:** every build returns volume / bounding box / object table / problems (`status: ok | needs_attention`) and a PNG preview. The preview is
+  shown in the chat and, if the model can see pictures, attached to its next step. Turn that off for text-only models in the settings.
+* **Safety:** files stay inside the project folder. `delete_3d_project` always asks (even in Autonomous mode) and moves files to `.relay3d/trash/` so they can
+  be restored; modify keeps a `.bak` of the previous version. Blender scripts are arbitrary Python: Supervised mode asks first, an AST guard blocks
+  processes, network, file deletion, `eval`/`exec` and save/export calls, and live mode adds the add-on's own safe mode. The guard is a safety net, not a sandbox.
+* **Reference pictures:** attach a sketch or photo to the message like any other image; the agent is told to write down the proportions it reads before modelling.
+* **Indexing:** `.blend`, `.sc`, `.stl`, `.step`, `.glb`, ... are listed in the repository map from their file headers and a small `<name>.3d.json` sidecar
+  (objects, parameters, bounding box); they are never read as text. `.relay3d/` (previews, trash) is ignored.
+* **Local models:** Settings → Local AI Setup has a "3D & CAD local models" section (one-click Ollama download of `qwen2.5-coder:14b`, `gemma3:12b`, ...).
+  Pick a tool-calling model to drive the agent. BlenderLLM can be served with vLLM; CAD-Coder produces CadQuery and cannot drive these tools.
+* **API:** `GET /api/3d/status`, `POST /api/3d/configure`, `POST /api/3d/test?engine=`, `GET /api/3d/models`, `GET /api/3d/preview`, `POST /api/local-ai/pull`.
 
 ## Working in Large Repositories
 
@@ -222,13 +213,16 @@ Run backend unit, provider, git, and end-to-end tests:
 ```bash
 pytest
 ```
-The update-system tests run offline against a local git repository and need only the standard library: `python -m pytest tests/updater --noconftest`.
 The tests that drive a real Ghidra are skipped unless `GHIDRA_INSTALL_DIR` is set (and a JDK, `pyghidra` and `gcc` are present).
 
 
 ### Rate-limit delay (one setting per API key)
 
-Each key has **one** delay value and an *auto* switch. Typing a new number replaces the delay in use; in auto mode it also clears the learned samples, so learning restarts from that number. Switching to auto learns from the saved number; switching to manual freezes the delay currently in use.
+Each key has **one** delay value (seconds between two calls) and a **learn** switch.
+
+- **Learn on** - every 10 calls in a row without a rate limit lower the delay by 0.1 s. When a rate limit is detected, 0.5 s is added to the current value, learn switches itself **off** (the delay is now the learned state) and the next key takes over.
+- **Learn off** - the delay stays exactly as typed.
+- You can always type a value by hand (with learn on, the probe restarts from it) or switch learn on again (it probes from the saved value). Both work in the chat header and in Settings -> API keys.
 
 ### Export / import (everything configurable)
 
