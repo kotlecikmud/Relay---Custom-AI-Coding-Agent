@@ -87,6 +87,7 @@ def setting_section(key: str) -> str:
 # Settings that describe THIS machine (folders, installs). They are exported, but only applied on import when asked to.
 MACHINE_SPECIFIC_SETTINGS = {
     "workspaces_dir", "ghidra_install_dir", "ghidra_java_home", "ghidra_python", "ghidra_projects_dir",
+    "cad3d_blender_path", "cad3d_solidcraft_path",          # executable locations differ per computer
 }
 
 MAX_FILE_BYTES = 50 * 1024 * 1024            # one file bigger than this is left out of an export

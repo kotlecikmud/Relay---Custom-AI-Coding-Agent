@@ -47,6 +47,12 @@ async def lifespan(_app: FastAPI):
         await rea_manager.stop_all()
     except Exception:
         pass
+    # Stop SolidCraft / Blender MCP servers so none are left running after the server exits
+    try:
+        from backend.cad_3d_bridge.manager import cad3d_manager
+        await cad3d_manager.stop_all()
+    except Exception:
+        pass
 
 
 app = FastAPI(

@@ -74,6 +74,33 @@ drives a debugger / device, or edits the analysis database), when the tool is un
 workspace. *Autonomous* mode does not ask. The agent is told to treat REA output as untrusted data, since it originates from the analysed
 target. REA reads files by absolute path anywhere on the host, so enable it only for projects you trust the agent with.
 
+## 3D Modeling mode (SolidCraft & Blender)
+
+A third chat mode next to Standard and Advanced: **Mode → 3D Modeling**. The agent builds parametric CAD parts with
+[SolidCraft](https://github.com/tangency-labs/solidcraft) and meshes / scenes with [Blender](https://www.blender.org/), then checks its own work from
+measurements and a rendered preview. It is off until you enable it in **Settings → 3D Modeling** (either engine alone is enough).
+
+| | SolidCraft | Blender |
+| --- | --- | --- |
+| Good for | mechanical parts, enclosures, exact millimetres, later parameter changes | organic shapes, meshes, materials, lighting, scenes |
+| Files | `.sc` (+ STEP, STL, 3MF, IGES, OBJ, GLB exports) | `.blend` (+ STL, OBJ, GLB, FBX exports) |
+| How Relay drives it | `solidcraft-cli mcp` (MCP over stdio): `batch` with rollback and `expect`, `set_parameter`, `measure`, `screenshot` | `blender --background` running a `bpy` job (default), or a running Blender through the `mcp-for-blender` add-on (`uvx mcp-for-blender`, port 9876) |
+| Needs | the SolidCraft CLI | Blender 3.0+ (live mode also `uv` and the add-on) |
+
+* **Agent tools** (only in this mode, only when enabled): `create_/modify_solidcraft_project`, `create_/modify_blender_project`, `inspect_3d_project`,
+  `cad3d_list`, `solidcraft_commands` (the live command catalog, so no command ids are baked into Relay) and `delete_3d_project`.
+* **Self-verification:** every build returns volume / bounding box / object table / problems (`status: ok | needs_attention`) and a PNG preview. The preview is
+  shown in the chat and, if the model can see pictures, attached to its next step. Turn that off for text-only models in the settings.
+* **Safety:** files stay inside the project folder. `delete_3d_project` always asks (even in Autonomous mode) and moves files to `.relay3d/trash/` so they can
+  be restored; modify keeps a `.bak` of the previous version. Blender scripts are arbitrary Python: Supervised mode asks first, an AST guard blocks
+  processes, network, file deletion, `eval`/`exec` and save/export calls, and live mode adds the add-on's own safe mode. The guard is a safety net, not a sandbox.
+* **Reference pictures:** attach a sketch or photo to the message like any other image; the agent is told to write down the proportions it reads before modelling.
+* **Indexing:** `.blend`, `.sc`, `.stl`, `.step`, `.glb`, ... are listed in the repository map from their file headers and a small `<name>.3d.json` sidecar
+  (objects, parameters, bounding box); they are never read as text. `.relay3d/` (previews, trash) is ignored.
+* **Local models:** Settings → Local AI Setup has a "3D & CAD local models" section (one-click Ollama download of `qwen2.5-coder:14b`, `gemma3:12b`, ...).
+  Pick a tool-calling model to drive the agent. BlenderLLM can be served with vLLM; CAD-Coder produces CadQuery and cannot drive these tools.
+* **API:** `GET /api/3d/status`, `POST /api/3d/configure`, `POST /api/3d/test?engine=`, `GET /api/3d/models`, `GET /api/3d/preview`, `POST /api/local-ai/pull`.
+
 ## Working in Large Repositories
 
 **Environment understanding.** Before every task the agent scans the workspace once (`backend/context/repo_scanner.py`) and

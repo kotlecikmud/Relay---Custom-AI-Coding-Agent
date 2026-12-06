@@ -79,7 +79,8 @@ class SessionCreateRequest(BaseModel):
     provider: Optional[str] = "mock"
     model: Optional[str] = "mock-model"
     approval_mode: Optional[str] = "Supervised"
-    mode: Optional[str] = "standard"            # "standard" | "advanced" (the old "reverse_engineering" is accepted)
+    mode: Optional[str] = "standard"            # "standard" | "advanced" | "3d_modeling" (the old "reverse_engineering" is accepted)
+    active_3d_engine: Optional[str] = None      # 3D modeling mode: "auto" | "blender" | "solidcraft" (None = auto)
     unlimited_steps: Optional[bool] = None      # None = default (on for advanced, off otherwise)
     step_limit: Optional[int] = None            # custom number of steps; None / 0 = the default from Settings (else 60)
 
@@ -89,6 +90,7 @@ class SessionUpdateRequest(BaseModel):
     model: Optional[str] = None
     approval_mode: Optional[str] = None
     mode: Optional[str] = None
+    active_3d_engine: Optional[str] = None
     unlimited_steps: Optional[bool] = None
     step_limit: Optional[int] = None            # omitted = unchanged; 0 = back to the default; 1..10000 = custom limit
 
@@ -134,6 +136,22 @@ class ReaConfigRequest(BaseModel):
     command: Optional[str] = None
     args: Optional[str] = None
     call_timeout_seconds: Optional[int] = None
+
+class Cad3DConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    blender_path: Optional[str] = None            # blank = auto-detect
+    blender_mode: Optional[str] = None            # "headless" | "live" | "auto"
+    blender_mcp_command: Optional[str] = None
+    blender_mcp_args: Optional[str] = None
+    blender_host: Optional[str] = None
+    blender_port: Optional[int] = None
+    solidcraft_path: Optional[str] = None         # blank = auto-detect
+    solidcraft_mode: Optional[str] = None         # "headless" | "bridged"
+    solidcraft_connect: Optional[str] = None      # HOST:PORT of the running app's control channel
+    default_export_formats: Optional[str] = None  # comma separated, e.g. "stl,step"
+    call_timeout_seconds: Optional[int] = None
+    vision_feedback: Optional[bool] = None        # send preview renders back to the model as an image
+    blender_live_safe_mode: Optional[bool] = None # live mode: BLENDER_MCP_SAFE_MODE=1 (the add-on validates scripts)
 
 class FileSaveRequest(BaseModel):
     filepath: str

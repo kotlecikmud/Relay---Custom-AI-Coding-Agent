@@ -14,6 +14,8 @@ from typing import Iterable, List, Optional
 
 # Directories that are never source code, wherever they appear in the tree.
 IGNORED_DIRECTORIES = {
+    # Relay 3D modeling scratch: previews, trash, temp job files
+    ".relay3d",
     # VCS
     ".git", ".hg", ".svn",
     # Python environments & caches
@@ -109,14 +111,20 @@ def is_ignored_filename(name: str) -> bool:
     return any(fnmatch.fnmatch(name, g) for g in IGNORED_FILE_GLOBS)
 
 
+# 3D model / CAD files: listed in the repository map (with header / sidecar facts) but never read as text.
+MODEL_FILE_EXTENSIONS = {".blend", ".sc", ".step", ".stp", ".stl", ".glb", ".obj", ".fbx", ".3mf", ".iges", ".igs"}
+
+
 def classify_file(name: str) -> Optional[str]:
     """
-    Returns "source", "config" or None (= not text we want to index).
+    Returns "source", "config", "model" or None (= not text we want to index).
     Decision is name-based; call `looks_binary` for unknown extensions.
     """
     if is_ignored_filename(name):
         return None
     ext = Path(name).suffix.lower()
+    if ext in MODEL_FILE_EXTENSIONS:
+        return "model"
     if ext in SOURCE_EXTENSIONS:
         return "source"
     if name in KNOWN_FILENAMES or name.lower().endswith(".env.example"):

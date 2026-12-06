@@ -18,7 +18,7 @@ MAX_NUDGES = 3
 _ACTION = re.compile(
     r"\b(fix|update|edit|change|modify|implement|add|create|write|refactor|remove|delete|rename|rewrite|patch|apply|build|generate|"
     r"integrate|install|configure|migrate|convert|replace|improve|optimi[sz]e|debug|resolve|correct|extend|allow|enable|disable|"
-    r"toggle|port|make|set up|decompile|reverse|analy[sz]e|research|investigate|find out|reimplement|design)\b", re.IGNORECASE)
+    r"toggle|port|make|set up|decompile|reverse|analy[sz]e|research|investigate|find out|reimplement|design|model|sculpt|sketch)\b", re.IGNORECASE)
 
 _REFUSAL = re.compile(
     r"as an ai( language)? model|i'?m (just )?an ai\b|i am (just )?an ai\b|"
@@ -42,6 +42,8 @@ MUTATING_TOOLS = {
     "write_file", "edit_file", "delete_file", "git_commit", "git_init",
     "ghidra_rename", "ghidra_comment", "ghidra_set_signature", "ghidra_set_type", "ghidra_create_function",
     "ghidra_export", "ghidra_run_script", "ghidra_import", "record_finding",
+    # 3D modeling mode: a project file was written / changed / removed
+    "create_solidcraft_project", "modify_solidcraft_project", "create_blender_project", "modify_blender_project", "delete_3d_project",
 }
 
 

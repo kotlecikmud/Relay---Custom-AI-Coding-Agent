@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from backend.context.model_files import describe_model_file
 from backend.tools.ignore_rules import (
     GitignoreMatcher,
     MAX_SOURCE_FILE_BYTES,
@@ -307,7 +308,7 @@ class RepoScanner:
                 except OSError:
                     skipped += 1
                     continue
-                if st.st_size > MAX_SOURCE_FILE_BYTES or full.is_symlink():
+                if (st.st_size > MAX_SOURCE_FILE_BYTES and kind != "model") or full.is_symlink():   # big 3D files are listed, never read
                     skipped += 1
                     continue
                 lang = SOURCE_EXTENSIONS.get(full.suffix.lower())
@@ -322,6 +323,8 @@ class RepoScanner:
                     if kind == "source" and symbol_budget > 0 and time.monotonic() - started < self.time_budget:
                         symbols = self._symbols(full, rel, st)
                         symbol_budget -= 1
+                    elif kind == "model":
+                        symbols = describe_model_file(full)      # header bytes + the .3d.json sidecar only: no UTF-8 decode of binaries
                 files.append(FileInfo(path=rel, kind=kind, language=lang, size=st.st_size, symbols=symbols, mtime_ns=st.st_mtime_ns))
                 if len(files) >= self.max_files:
                     truncated = True

@@ -31,6 +31,8 @@ import { fileToDocument, isDocumentFile, formatDocSize, MAX_DOCUMENTS, DOCUMENT_
 import { StepLimitField, RateDelayField } from './HeaderLimitFields';
 import { fileToAttachment, toDataUrl, MAX_IMAGES } from '../utils/images';
 import { PlanCard } from './PlanCard';
+import { Model3DPreviews } from './Model3DPreviews';
+import type { ProcessingMode, Engine3D } from '../types';
 
 const summarizeArgs = (args: unknown): string => {
   try {
@@ -216,6 +218,21 @@ export const RightPanel: React.FC = () => {
   const [fallbackAccounts, setFallbackAccounts] = useState<ProviderAccountInfo[]>([]);
   const [checkpoints, setCheckpoints] = useState<any[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // 3D modeling mode: previews belong to one chat; the environment status drives the "not set up" notice
+  const bridge3d = useAppStore((s) => s.bridge3d);
+  const setBridge3d = useAppStore((s) => s.setBridge3d);
+  const clearModels3d = useAppStore((s) => s.clearModels3d);
+  const setCurrentView3d = useAppStore((s) => s.setCurrentView);
+  useEffect(() => {
+    clearModels3d();
+  }, [activeSession?.id, clearModels3d]);
+  useEffect(() => {
+    if (activeSession?.mode !== '3d_modeling') return;
+    let cancelled = false;
+    api.get3dStatus().then((s: any) => { if (!cancelled) setBridge3d(s); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [activeSession?.id, activeSession?.mode, setBridge3d]);
 
   const consoleItems = React.useMemo(() => {
     const items: Array<{
@@ -482,7 +499,7 @@ export const RightPanel: React.FC = () => {
     }
   };
 
-  const handleModeChange = async (mode: 'standard' | 'advanced') => {
+  const handleModeChange = async (mode: ProcessingMode) => {
     if (!activeSession) return;
     try {
       // Advanced mode runs long, document-driven jobs: switching to it also lifts the step limit (the user can turn it back on)
@@ -492,6 +509,15 @@ export const RightPanel: React.FC = () => {
       setActiveSession(updated);
     } catch (err) {
       console.error('Failed to change mode', err);
+    }
+  };
+
+  const handleEngine3dChange = async (engine: Engine3D) => {
+    if (!activeSession) return;
+    try {
+      setActiveSession(await api.updateSession(activeSession.id, { active_3d_engine: engine }));
+    } catch (err) {
+      console.error('Failed to change the 3D engine', err);
     }
   };
 
@@ -585,12 +611,29 @@ export const RightPanel: React.FC = () => {
               value={activeSession?.mode || 'standard'}
               onChange={(e) => handleModeChange(e.target.value as any)}
               className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-slate-200 text-xs focus:outline-none"
-              title="Advanced: drop a TXT / MD / PDF specification onto the chat; Relay plans the work with you, then builds the project or analyses source code and binaries (Ghidra / REA)"
+              title="Advanced: drop a TXT / MD / PDF specification onto the chat; Relay plans the work with you, then builds the project or analyses source code and binaries (Ghidra / REA). 3D Modeling: build CAD parts (SolidCraft) and meshes / scenes (Blender) from text and reference pictures; set it up in Settings -> 3D Modeling"
             >
               <option value="standard">Standard</option>
               <option value="advanced">Advanced</option>
+              <option value="3d_modeling">3D Modeling</option>
             </select>
           </div>
+
+          {activeSession?.mode === '3d_modeling' && (
+            <div>
+              <label className="text-[10px] uppercase font-semibold text-slate-500 block mb-0.5">3D engine</label>
+              <select
+                value={activeSession?.active_3d_engine || 'auto'}
+                onChange={(e) => handleEngine3dChange(e.target.value as Engine3D)}
+                className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-slate-200 text-xs focus:outline-none"
+                title="Auto: the agent picks (SolidCraft for mechanical parts with exact dimensions, Blender for organic shapes and scenes)"
+              >
+                <option value="auto">Auto</option>
+                <option value="solidcraft">SolidCraft (CAD)</option>
+                <option value="blender">Blender (mesh)</option>
+              </select>
+            </div>
+          )}
 
           {activeSession && <StepLimitField session={activeSession} onUpdated={setActiveSession} />}
         </div>
@@ -877,6 +920,20 @@ export const RightPanel: React.FC = () => {
 
             {/* Live one-line status: "Thinking...", "Reading foo.py", "Quota reached on ... switching ..." */}
             {live && <LiveLine phase={live.phase} text={live.text} />}
+
+            {/* 3D modeling mode: rendered previews of what the agent just built */}
+            {activeSession?.mode === '3d_modeling' && bridge3d && (!bridge3d.config?.enabled || !bridge3d.ready) && (
+              <div className="rounded-lg border border-amber-700/60 bg-amber-950/20 p-2.5 text-[11px] text-amber-200 space-y-1">
+                <div className="font-semibold">3D Modeling is not ready</div>
+                <div>
+                  {!bridge3d.config?.enabled
+                    ? 'The 3D tools are switched off, so the agent cannot build anything yet.'
+                    : 'Neither SolidCraft nor Blender was found on the machine that runs Relay.'}
+                </div>
+                <button onClick={() => setCurrentView3d('settings')} className="underline text-amber-100 hover:text-white">Open Settings → 3D Modeling</button>
+              </div>
+            )}
+            {activeSession?.mode === '3d_modeling' && <Model3DPreviews />}
 
             {/* Advanced-mode plan: review before the work starts, then a progress tracker */}
             <PlanCard />

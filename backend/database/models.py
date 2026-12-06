@@ -60,7 +60,10 @@ class Session(Base):
     custom_approval_rules = Column(JSON, default=dict)
     # "standard" | "advanced" (documentation -> reviewed plan -> project framework / Ghidra + REA research / source analysis).
     # Older databases hold "reverse_engineering"; init_db() renames it.
+    # "3d_modeling" is the third value: Blender / SolidCraft tools (backend.cad_3d_bridge). String(32) already fits it, so no new column type.
     mode = Column(String(32), default="standard")
+    # 3D modeling mode only: which CAD back-end the agent should prefer - "auto" | "blender" | "solidcraft"
+    active_3d_engine = Column(String(16), default="auto")
     # True = no step limit (the 60-step budget and its two +30 auto-extensions are not applied)
     unlimited_steps = Column(Boolean, default=False)
     # Custom step limit for this session (whole number). NULL = the default from Settings, else the built-in 60 (+30 +30 auto-extension).
@@ -293,6 +296,7 @@ _ADDED_COLUMNS = [
     ("sessions", "unlimited_steps", "BOOLEAN DEFAULT 0"),
     ("sessions", "step_limit", "INTEGER"),
     ("sessions", "re_state", "JSON"),
+    ("sessions", "active_3d_engine", "VARCHAR(16) DEFAULT 'auto'"),
     ("messages", "images", "JSON"),
     ("messages", "documents", "JSON"),
     ("usage_records", "account_id", "VARCHAR"),

@@ -176,6 +176,53 @@ export const api = {
     return parseOrThrow(await fetch(`${API_BASE}/ghidra/test`, { method: 'POST' }));
   },
   // REA (Reverse Engineer Anything) integration
+  // 3D modeling (Blender / SolidCraft)
+  async get3dStatus() {
+    return parseOrThrow(await fetch(`${API_BASE}/3d/status`));
+  },
+  async save3dConfig(data: Record<string, any>) {
+    const res = await fetch(`${API_BASE}/3d/configure`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return parseOrThrow(res);
+  },
+  async test3dEngine(engine: 'blender' | 'solidcraft') {
+    // starts the real program (a headless Blender job can take a while)
+    return parseOrThrow(await fetchWithTimeout(`${API_BASE}/3d/test?engine=${engine}`, 180_000, { method: 'POST' }));
+  },
+  async get3dModels() {
+    return parseOrThrow(await fetch(`${API_BASE}/3d/models`));
+  },
+  preview3dUrl(projectId: string, path: string) {
+    return `${API_BASE}/3d/preview?project_id=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`;
+  },
+  /** Downloads a model into Ollama and reports Ollama's progress lines ({status, total, completed} or {error}). */
+  async pullOllamaModel(model: string, onProgress: (p: { status?: string; total?: number; completed?: number; error?: string }) => void, baseUrl?: string) {
+    const res = await fetch(`${API_BASE}/local-ai/pull`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, base_url: baseUrl || undefined }),
+    });
+    if (!res.ok || !res.body) throw new Error(`${res.status} ${res.statusText}`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        try { onProgress(JSON.parse(line)); } catch { /* ignore a partial line */ }
+      }
+    }
+  },
+
   async getReaConfig() {
     return parseOrThrow(await fetch(`${API_BASE}/rea/config`));
   },

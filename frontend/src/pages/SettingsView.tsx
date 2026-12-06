@@ -5,6 +5,7 @@ import { AccountModels } from '../components/AccountModels';
 import { LocalAISetup } from '../components/LocalAISetup';
 import { GhidraSettings } from '../components/GhidraSettings';
 import { ReaSettings } from '../components/ReaSettings';
+import { Cad3DSettings } from '../components/Cad3DSettings';
 import { BundleSettings } from '../components/BundleSettings';
 import { StepLimitSettings } from '../components/StepLimitSettings';
 import { RateLimitField, parseDelay, type RateLimitValue } from '../components/RateLimitField';
@@ -22,7 +23,7 @@ import {
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra' | 'rea' | 'bundle'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'workspaces' | 'prompt' | 'local-ai' | 'ghidra' | 'rea' | 'cad3d' | 'bundle'>('queue');
 
   // Workspaces Directory State
   const [currentWorkspacesDir, setCurrentWorkspacesDir] = useState<string>('');
@@ -415,6 +416,14 @@ export const SettingsView: React.FC = () => {
             REA
           </button>
           <button
+            onClick={() => setActiveTab('cad3d')}
+            className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
+              activeTab === 'cad3d' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            3D Modeling
+          </button>
+          <button
             onClick={() => setActiveTab('workspaces')}
             className={`px-4 py-2 font-medium rounded-xl text-sm transition-colors ${
               activeTab === 'workspaces' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
@@ -623,6 +632,7 @@ export const SettingsView: React.FC = () => {
 
         {activeTab === 'ghidra' && <GhidraSettings />}
         {activeTab === 'rea' && <ReaSettings />}
+        {activeTab === 'cad3d' && <Cad3DSettings />}
         {activeTab === 'bundle' && <BundleSettings />}
 
         {/* Tab 2: Workspaces Directory */}

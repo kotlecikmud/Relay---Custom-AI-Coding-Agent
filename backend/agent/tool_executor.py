@@ -9,6 +9,9 @@ from backend.ghidra_bridge.tools import (
     GHIDRA_TOOL_DEFINITIONS, GHIDRA_TOOL_NAMES, GHIDRA_NEEDS_APPROVAL, GhidraToolRunner, describe_ghidra_call,
 )
 from backend.rea_bridge.tools import REA_TOOL_DEFINITIONS, REA_TOOL_NAMES, ReaToolRunner, describe_rea_call
+from backend.cad_3d_bridge.tools import (
+    CAD3D_TOOL_NAMES, Cad3DToolRunner, describe_cad3d_call, get_cad3d_tool_definitions,
+)
 
 TOOL_DEFINITIONS = [
     ToolDefinition(
@@ -202,9 +205,13 @@ DOCUMENT_TOOL_NAMES = {t.name for t in DOCUMENT_TOOL_DEFINITIONS}
 RE_TOOL_NAMES = {t.name for t in RE_TOOL_DEFINITIONS} | DOCUMENT_TOOL_NAMES
 
 
-def get_tool_definitions(ghidra_enabled: bool = False, re_mode: bool = False, rea_enabled: bool = False, documents: bool = False):
-    """Core tools, plus Ghidra tools when enabled, plus the REA gateway tools, plus the reverse-engineering helpers in RE mode."""
+def get_tool_definitions(ghidra_enabled: bool = False, re_mode: bool = False, rea_enabled: bool = False, documents: bool = False,
+                         cad3d_engine: Optional[str] = None):
+    """Core tools, plus Ghidra tools when enabled, plus the REA gateway tools, plus the reverse-engineering helpers in RE mode,
+    plus the Blender / SolidCraft tools when `cad3d_engine` is given ("auto" | "blender" | "solidcraft": a 3D modeling session with the integration on)."""
     tools = list(TOOL_DEFINITIONS)
+    if cad3d_engine is not None:
+        tools += get_cad3d_tool_definitions(cad3d_engine)
     if ghidra_enabled:
         tools += GHIDRA_TOOL_DEFINITIONS
     if rea_enabled:
@@ -251,7 +258,7 @@ def resolve_tool_name(name: str) -> str:
     if n in TOOL_NAME_ALIASES and n not in {t.name for t in TOOL_DEFINITIONS}:
         return TOOL_NAME_ALIASES[n]
     low = n.lower().replace("-", "_").replace(" ", "_")
-    if low in {t.name for t in TOOL_DEFINITIONS} or low in GHIDRA_TOOL_NAMES or low in RE_TOOL_NAMES or low in REA_TOOL_NAMES:
+    if low in {t.name for t in TOOL_DEFINITIONS} or low in GHIDRA_TOOL_NAMES or low in RE_TOOL_NAMES or low in REA_TOOL_NAMES or low in CAD3D_TOOL_NAMES:
         return low
     if low in TOOL_NAME_ALIASES:
         return TOOL_NAME_ALIASES[low]
@@ -286,6 +293,8 @@ def describe_tool_call(name: str, args: Dict[str, Any]) -> str:
         return describe_ghidra_call(name, args)
     if name in REA_TOOL_NAMES:
         return describe_rea_call(name, args)
+    if name in CAD3D_TOOL_NAMES:
+        return describe_cad3d_call(name, args)
     if name == "record_finding":
         return f"Recording finding: {str(args.get('key', ''))[:50]}"
     if name == "read_document":
@@ -324,12 +333,14 @@ def describe_tool_call(name: str, args: Dict[str, Any]) -> str:
 
 
 class ToolExecutor:
-    def __init__(self, workspace_path: Path, ghidra: Optional[GhidraToolRunner] = None, rea: Optional[ReaToolRunner] = None):
+    def __init__(self, workspace_path: Path, ghidra: Optional[GhidraToolRunner] = None, rea: Optional[ReaToolRunner] = None,
+                 cad3d: Optional[Cad3DToolRunner] = None):
         self.workspace_path = Path(workspace_path).resolve()
         self.fs = FilesystemTools(self.workspace_path)
         self.terminal = TerminalRunner(self.workspace_path)
         self.ghidra = ghidra
         self.rea = rea
+        self.cad3d = cad3d
         # name -> async callable(args) for tools that need state owned by the agent loop (database, plan)
         self.local_tools: Dict[str, Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]] = {}
 
@@ -339,6 +350,9 @@ class ToolExecutor:
         Autonomous mode: runs permitted operations automatically.
         Custom mode: check custom rules.
         """
+        if tool_name in CAD3D_TOOL_NAMES:
+            # delete_3d_project always asks; Blender scripts (arbitrary Python) ask in Supervised mode; SolidCraft commands never do
+            return Cad3DToolRunner.needs_approval(tool_name, approval_mode)
         if approval_mode == "Autonomous":
             # In Autonomous mode, only destructive delete and commits require explicit approval
             return tool_name in ["delete_file", "git_commit"]
@@ -425,6 +439,10 @@ class ToolExecutor:
             if self.rea is None:
                 raise ValueError("The REA integration is not enabled. Enable it in Settings -> REA (needs Node.js 22+).")
             return await self.rea.run(tool_name, args)
+        if tool_name in CAD3D_TOOL_NAMES:
+            if self.cad3d is None:
+                raise ValueError("The 3D modeling integration is not enabled. Enable it in Settings -> 3D Modeling and use a session in 3D Modeling mode.")
+            return await self.cad3d.run(tool_name, args)
         if tool_name in self.local_tools:
             return await self.local_tools[tool_name](args)
         return await asyncio.to_thread(self._execute_blocking, tool_name, args)

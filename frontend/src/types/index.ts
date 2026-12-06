@@ -12,6 +12,41 @@ export interface Project {
   updated_at: string;
 }
 
+export type ProcessingMode = 'standard' | 'advanced' | '3d_modeling';
+export type Engine3D = 'auto' | 'blender' | 'solidcraft';
+
+/** One check of the 3D environment (binary found, add-on port answering ...) */
+export interface Cad3DCheck { id: string; engine: 'blender' | 'solidcraft'; label: string; ok: boolean; optional?: boolean; detail: string }
+
+/** GET /api/3d/status: saved settings, cheap environment checks and the bridges running right now (kept in the store as `bridge3d`). */
+export interface Bridge3DStatus {
+  config: Record<string, any>;
+  ready: boolean;
+  engines: { blender: boolean; solidcraft: boolean };
+  blender_live: boolean;
+  blender_effective_mode?: 'headless' | 'live';
+  checks: Cad3DCheck[];
+  running: Record<string, { solidcraft?: { running: boolean; version?: string | null }; blender?: { running: boolean; mode?: string | null; blender?: string | null } }>;
+}
+
+/** What a create_* / modify_* / inspect 3D tool reported, shown as a preview card in the chat. */
+export interface Model3DResult {
+  id: string;
+  tool: string;
+  engine: 'blender' | 'solidcraft';
+  path: string;                 // project file, e.g. models/bracket.sc
+  previewPath: string;          // .relay3d/previews/....png (served by GET /api/3d/preview)
+  status: 'ok' | 'needs_attention';
+  issues: string[];
+  bodies?: number | null;       // SolidCraft bodies / Blender geometry objects
+  volumeMm3?: number | null;
+  bboxMm?: number[] | null;     // [x, y, z] size in millimetres
+  triangles?: number | null;
+  parameters: string[];         // SolidCraft parameter names
+  exports: string[];
+  at: number;
+}
+
 export interface Session {
   id: string;
   project_id: string;
@@ -19,8 +54,10 @@ export interface Session {
   provider: string;
   model: string;
   approval_mode: 'Supervised' | 'Autonomous' | 'Custom';
-  /** 'standard' | 'advanced' (dropped documents -> reviewed plan -> project framework / source + binary analysis) */
-  mode?: 'standard' | 'advanced';
+  /** 'standard' | 'advanced' (dropped documents -> reviewed plan -> project framework / source + binary analysis) | '3d_modeling' (Blender / SolidCraft tools) */
+  mode?: ProcessingMode;
+  /** 3D modeling mode only: which CAD back-end the agent prefers */
+  active_3d_engine?: Engine3D;
   /** true = no step limit at all */
   unlimited_steps?: boolean;
   /** custom number of steps; null/absent = the default from Settings, else 60 (auto-extended to 120 while progressing) */
