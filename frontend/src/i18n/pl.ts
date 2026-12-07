@@ -61,6 +61,7 @@ export const pl: Record<TranslationKey, string> = {
   'upd.disabled.dev_checkout': 'To kopia deweloperska (gałąź dev). Nie aktualizuje się sama — użyj git pull.',
   'upd.disabled.wrong_branch': 'Ta instalacja jest na gałęzi „{branch}”, a nie na kanale aktualizacji „{channel}”. Uruchom setup.bat, aby ją przełączyć.',
   'upd.disabled.not_git': 'Ta kopia nie została zainstalowana przez git, więc nie może się sama aktualizować. Sklonuj repozytorium (gałąź release), aby włączyć aktualizacje.',
+  'upd.disabled.not_release': 'Ta kopia nie ma manifestu wydania (update-manifest.json), więc nie wie, które pliki są jej własne. Pobierz ZIP gałęzi release albo sklonuj repozytorium (gałąź release), aby włączyć aktualizacje.',
   'upd.disabled.git_missing': 'git nie jest zainstalowany lub nie ma go w PATH.',
   'upd.disabled.generic': 'Aktualizacje nie są dostępne dla tej instalacji.',
 
@@ -82,6 +83,8 @@ export const pl: Record<TranslationKey, string> = {
   'upd.err.step_failed': 'Jeden z kroków aktualizacji się nie powiódł; przywrócono poprzednią wersję i Twoją konfigurację.',
   'upd.err.backup_failed': 'Kopia zapasowa konfiguracji się nie powiodła, więc aktualizacja nie została zastosowana.',
   'upd.err.tasks_running': 'Zadania agenta są w toku.',
+  'upd.err.archive_invalid': 'Pobrane wydanie nie jest poprawnym archiwum. Nic nie zostało zmienione.',
+  'upd.err.interrupted': 'Poprzednia aktualizacja została przerwana; przywrócono wcześniejszą wersję i Twoją konfigurację.',
   'upd.err.unexpected': 'Aktualizacja nieoczekiwanie się nie powiodła; przywrócono poprzednią wersję.',
   'upd.err.generic': 'Aktualizacja nie powiodła się: {message}',
 

@@ -15,8 +15,10 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from pathlib import Path
 from typing import Callable, Optional
 
+from . import archive as ar
 from . import backup as bk
 from . import manifest as mf
 from . import version as ver
@@ -38,6 +40,7 @@ class ApplyContext:
     requirements_changed: bool = False
     dist_swapped: bool = False
     steps: list = field(default_factory=list)
+    mode: str = "git"            # "git" (cloned install) or "archive" (git-free install from a release ZIP)
 
 
 def _run(cmd, cwd: Path, log: Log, timeout: int = 1800) -> None:
@@ -63,6 +66,8 @@ class Applier:
 
     # ---------------------------------------------------------------------------------
     def begin(self, pending: dict) -> ApplyContext:
+        if pending.get("mode") == "archive":
+            return self._begin_archive(pending)
         cfg, git, log = self.cfg, self.git, self.log
         to_sha = pending["sha"]
         current_version = ver.read_version(cfg.root)
@@ -107,7 +112,11 @@ class Applier:
         git.reset_keep(to_sha)
         ctx.steps.append("code")
 
-        # 4. Dependencies + frontend.
+        self._deps_and_frontend(ctx, lock_changed)
+
+    def _deps_and_frontend(self, ctx: ApplyContext, lock_changed: bool) -> None:
+        """Python requirements + frontend packages/build, shared by both channels. Runs after the code is in place."""
+        cfg, log = self.cfg, self.log
         if ctx.requirements_changed:
             log("  Installing Python requirements ...")
             _run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", "requirements.txt"], cfg.root, log)
@@ -133,13 +142,76 @@ class Applier:
                 ctx.dist_swapped = True
                 ctx.steps.append("frontend")
 
+    def _begin_archive(self, pending: dict) -> ApplyContext:
+        """Apply a release that was downloaded as a ZIP (installation without git). Same guarantees as the git path."""
+        cfg, log = self.cfg, self.log
+        current_version = ver.read_version(cfg.root)
+
+        # 1. Re-verify the stored ZIP: it must still be exactly the release that was approved.
+        zip_path = ar.release_dir(cfg) / str(pending.get("archive", ""))
+        if not zip_path.is_file():
+            raise UpdateError("archive_invalid", "The downloaded release is no longer there")
+        archive = ar.read_release_zip(zip_path)
+        manifest = mf.verify_files(archive.files, current_version)
+        if manifest["version"] != pending.get("version") or manifest["files_digest"] != pending.get("files_digest"):
+            raise UpdateError("version_mismatch", "Pending release does not match the verified download")
+
+        # 2. Which files change, and did the user touch any of them?
+        old_manifest = ar.installed_manifest(cfg.root)
+        plan = ar.make_plan(cfg.root, old_manifest, manifest)
+        if plan.conflicts:
+            raise UpdateError("local_changes", "Files were modified locally: " + ", ".join(plan.conflicts[:8]), files=plan.conflicts[:20])
+
+        ctx = ApplyContext(from_version=current_version, from_sha="", to_version=manifest["version"], to_sha=pending["sha"], mode="archive")
+        old_files, new_files = old_manifest["files"], manifest["files"]
+        ctx.requirements_changed = old_files.get("requirements.txt") != new_files.get("requirements.txt")
+        lock_changed = old_files.get("frontend/package-lock.json") != new_files.get("frontend/package-lock.json")
+
+        try:
+            log("  Backing up configuration ...")
+            ctx.backup_dir = bk.create_backup(cfg, ctx.from_version, ctx.to_version)
+            log(f"    -> {ctx.backup_dir}")
+            ar.backup_code(ctx.backup_dir, cfg.root, plan)
+            ar.write_journal(cfg, ctx.backup_dir, ctx.from_version, ctx.to_version)     # from here on a crash is rolled back on the next start
+
+            log(f"  Applying {ctx.from_version} -> {ctx.to_version}: {len(plan.write)} file(s) to write, {len(plan.delete)} to delete ...")
+            ctx.steps.append("code")
+            ar.apply_plan(cfg.root, plan, archive)
+            self._deps_and_frontend(ctx, lock_changed)
+        except Exception as exc:  # noqa: BLE001 - anything at all: put the old version back
+            self.rollback(ctx, str(exc))
+            err = exc if isinstance(exc, UpdateError) else UpdateError("unexpected", str(exc))
+            err.extra["rolled_back"] = True
+            err.extra["backup"] = ctx.backup_dir.name if ctx.backup_dir else None
+            raise err
+        return ctx
+
+    def recover_interrupted(self) -> bool:
+        """An archive update that was cut off half-way (crash, power loss): put the old files and configuration back.
+        Returns True when something was recovered. Called by the supervisor before anything else starts."""
+        journal = ar.read_journal(self.cfg)
+        if not journal:
+            return False
+        backup_dir = self.cfg.backups_dir / str(journal["backup"])
+        self.log(f"  The previous update ({journal.get('from_version')} -> {journal.get('to_version')}) was interrupted; restoring ...")
+        ctx = ApplyContext(from_version=str(journal.get("from_version", "")), from_sha="", to_version=str(journal.get("to_version", "")),
+                           to_sha="", backup_dir=backup_dir if backup_dir.is_dir() else None, mode="archive")
+        ctx.steps.append("code")
+        self.rollback(ctx, "the update was interrupted")
+        self.record_failure("rolled_back", {"version": ctx.to_version}, UpdateError("interrupted", "The update was interrupted and rolled back"), ctx)
+        return True
+
     # ---------------------------------------------------------------------------------
     def rollback(self, ctx: ApplyContext, reason: str) -> None:
         """Best effort, never raises: collects problems and logs them."""
         cfg, git, log = self.cfg, self.git, self.log
         log(f"  ROLLBACK: {reason}")
         try:
-            if "code" in ctx.steps or git.head() != ctx.from_sha:
+            if ctx.mode == "archive":
+                if ctx.backup_dir and "code" in ctx.steps:
+                    n = len(ar.restore_code(ctx.backup_dir, cfg.root))
+                    log(f"    code restored to {ctx.from_version} ({n} file(s) put back)")
+            elif "code" in ctx.steps or git.head() != ctx.from_sha:
                 try:
                     git.reset_keep(ctx.from_sha)
                 except UpdateError:
@@ -167,6 +239,7 @@ class Applier:
                 _run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", "requirements.txt"], cfg.root, log)
             except Exception as exc:  # noqa: BLE001
                 log(f"    !! could not reinstall the previous requirements: {exc}")
+        ar.clear_journal(cfg)
         self.state.clear_pending()
 
     def finish(self, ctx: ApplyContext) -> None:
@@ -174,6 +247,9 @@ class Applier:
         removed = bk.prune_backups(self.cfg, protect=ctx.backup_dir)
         if removed:
             self.log(f"  Removed old backups: {', '.join(removed)}")
+        if ctx.mode == "archive":
+            ar.clear_journal(self.cfg)
+            ar.clear_downloads(self.cfg)
         self.state.clear_pending()
         self.state.write_result({
             "status": "success", "from_version": ctx.from_version, "to_version": ctx.to_version,

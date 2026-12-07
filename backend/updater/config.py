@@ -4,6 +4,8 @@
     RELAY_UPDATE_BRANCH    branch users follow                       (default: release)
     RELAY_UPDATE_TOKEN     optional GitHub token (private repo / higher API rate limit)
     RELAY_UPDATE_GIT_URL / RELAY_UPDATE_API_URL / RELAY_UPDATE_RAW_URL   override endpoints (mirrors, tests)
+    RELAY_UPDATE_ARCHIVE_URL   where the git-free channel downloads a release ZIP; "{sha}" is replaced by the commit
+                               (default: <api>/repos/<repo>/zipball/<sha>)
 
 User preferences changed in the UI (auto-check on/off, interval) live in data/update/prefs.json.
 """
@@ -45,6 +47,7 @@ class UpdateConfig:
     git_url: str = ""
     api_url: str = "https://api.github.com"
     raw_url: str = "https://raw.githubusercontent.com"
+    archive_url: str = ""
     token: str = ""
     auto_check: bool = True
     check_interval_hours: float = 6.0
@@ -84,6 +87,7 @@ def load_config(root: Optional[Path] = None, environ: Optional[Dict[str, str]] =
         git_url=env.get("RELAY_UPDATE_GIT_URL", "").strip() or f"https://github.com/{repo}.git",
         api_url=env.get("RELAY_UPDATE_API_URL", "https://api.github.com").rstrip("/"),
         raw_url=env.get("RELAY_UPDATE_RAW_URL", "https://raw.githubusercontent.com").rstrip("/"),
+        archive_url=env.get("RELAY_UPDATE_ARCHIVE_URL", "").strip(),
         token=env.get("RELAY_UPDATE_TOKEN", "").strip(),
     )
     try:

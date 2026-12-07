@@ -2,12 +2,32 @@
   "schema": 1,
   "entries": [
     {
-      "version": "3.0.1",
-      "date": "2026-12-06",
+      "version": "3.1.0",
+      "date": "2026-12-07",
       "changes": [
         {
-          "type": "fixed",
-          "en": "Rebuilt the missing client in api.ts from the backend routes in backend/api/updates.py and from how the components call it"
+          "type": "added",
+          "en": "Updates now also work for installations without git: unpack the ZIP of the release branch and the app updates itself from GitHub, replacing only release files, with a configuration backup, local-change protection and automatic rollback.",
+          "pl": "Aktualizacje działają teraz także dla instalacji bez gita: rozpakuj ZIP gałęzi release, a aplikacja sama się zaktualizuje z GitHuba, podmieniając tylko pliki wydania, z kopią zapasową konfiguracji, ochroną lokalnych zmian i automatycznym wycofaniem."
+        },
+        {
+          "type": "changed",
+          "en": "Rate-limit delay: the auto mode is now called \"learn\". On a rate limit 0.5 s is added to the delay, learn switches itself off and the next API key is used.",
+          "pl": "Opóźnienie rate limit: tryb auto nazywa się teraz „learn”. Przy rate limicie do opóźnienia dodawane jest 0.5 s, learn sam się wyłącza i używany jest kolejny klucz API."
+        },
+        {
+          "type": "added",
+          "en": "The session header of the chat (AI provider, mode, API key details) can be collapsed.",
+          "pl": "Nagłówek sesji czatu (dostawca AI, tryb, szczegóły klucza API) można zwinąć."
+        },
+        {
+          "type": "changed",
+          "en": "The Git tab is disabled when the project's root folder is not a Git repository.",
+          "pl": "Zakładka Git jest wyłączona, gdy katalog główny projektu nie jest repozytorium Git."
+        },
+        {
+          "type": "changed",
+          "en": "changed update system to gitless"
         }
       ]
     },

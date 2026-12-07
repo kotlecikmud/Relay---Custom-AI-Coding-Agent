@@ -32,6 +32,7 @@ export interface UpdateStatus {
   repo: string;
   branch: string;
   enabled: boolean;
+  mode?: 'git' | 'archive' | 'none';   // git = cloned install, archive = git-free install from a release ZIP
   disabled_reason: string | null;
   supervised: boolean;
   auto_check: boolean;
