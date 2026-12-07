@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from . import archive as ar
 from . import changelog as cl
 from . import github, manifest as mf
 from . import version as ver
@@ -23,18 +24,35 @@ def is_supervised() -> bool:
 
 
 def channel_state(cfg: UpdateConfig, git: Optional[Git] = None) -> Dict[str, Any]:
-    """Can this installation update itself?  -> {"enabled": bool, "reason": code|None, "branch": str}"""
+    """Can this installation update itself, and how?
+
+    -> {"enabled": bool, "reason": code|None, "branch": str, "mode": "git" | "archive" | "none"}
+
+    * mode "git":     a clone of the repository (root folder is a git repo) that sits on the update branch.
+    * mode "archive": no git repository at all (a ZIP of the release branch, or git is not installed) but the folder
+                      holds its release manifest, so it knows which files are its own. Updates download a release ZIP.
+    * otherwise disabled: developer checkouts (branch dev) never update themselves; a copy without a manifest has no
+                      baseline (`not_release`).
+    """
     git = git or Git(cfg.root)
+    is_repo = False
+    branch = ""
     try:
-        if not git.is_repo():
-            return {"enabled": False, "reason": "not_git", "branch": ""}
-        branch = git.branch()
-    except UpdateError as exc:
-        return {"enabled": False, "reason": exc.code, "branch": ""}
-    if branch != cfg.branch:
-        # Developer checkouts (branch `dev`) never update themselves; neither do clones left on another branch.
-        return {"enabled": False, "reason": "dev_checkout" if branch == "dev" else "wrong_branch", "branch": branch}
-    return {"enabled": True, "reason": None, "branch": branch}
+        is_repo = git.is_repo()
+        if is_repo:
+            branch = git.branch()
+    except UpdateError:
+        is_repo = False          # git missing or broken: fall through to the git-free channel
+    if is_repo:
+        if branch != cfg.branch:
+            # Developer checkouts (branch `dev`) never update themselves; neither do clones left on another branch.
+            return {"enabled": False, "reason": "dev_checkout" if branch == "dev" else "wrong_branch", "branch": branch, "mode": "none"}
+        return {"enabled": True, "reason": None, "branch": branch, "mode": "git"}
+    try:
+        ar.installed_manifest(cfg.root)
+    except UpdateError:
+        return {"enabled": False, "reason": "not_release", "branch": "", "mode": "none"}
+    return {"enabled": True, "reason": None, "branch": cfg.branch, "mode": "archive"}
 
 
 def status(cfg: UpdateConfig) -> Dict[str, Any]:
@@ -47,6 +65,7 @@ def status(cfg: UpdateConfig) -> Dict[str, Any]:
         "repo": cfg.repo,
         "branch": ch["branch"],
         "enabled": ch["enabled"],
+        "mode": ch["mode"],
         "disabled_reason": ch["reason"],
         "supervised": is_supervised(),
         "auto_check": cfg.auto_check,
@@ -76,7 +95,7 @@ def check(cfg: UpdateConfig, force: bool = False) -> Dict[str, Any]:
         head = github.get_branch_head(cfg)
         sha = head["sha"]
         git = Git(cfg.root)
-        local_head = git.head() if channel_state(cfg, git)["enabled"] else None
+        local_head = git.head() if channel_state(cfg, git)["mode"] == "git" else None
         manifest_raw = github.get_raw(cfg, sha, mf.MANIFEST_NAME)
         remote = json.loads(manifest_raw.decode("utf-8"))
         latest = remote["version"]
@@ -107,6 +126,8 @@ def request_update(cfg: UpdateConfig, expected_sha: Optional[str] = None) -> Dic
     ch = channel_state(cfg, git)
     if not ch["enabled"]:
         raise UpdateError(ch["reason"] or "disabled", "Updates are disabled for this checkout", branch=ch["branch"])
+    if ch["mode"] == "archive":
+        return _request_archive(cfg, expected_sha)
     dirty = git.modified_tracked_files()
     if dirty:
         raise UpdateError("local_changes", "Tracked files were modified locally: " + ", ".join(dirty[:8]), files=dirty[:20])
@@ -130,5 +151,51 @@ def request_update(cfg: UpdateConfig, expected_sha: Optional[str] = None) -> Dic
     return pending
 
 
+def _request_archive(cfg: UpdateConfig, expected_sha: Optional[str]) -> Dict[str, Any]:
+    """Git-free twin of the fetch step: download the release ZIP, prove it is the published release, queue it.
+
+    Two independent channels must agree before anything is queued: the ZIP (GitHub's archive service) and the manifest
+    served raw by the CDN for the same commit; and the ZIP's own files must match the manifest hash by hash.
+    """
+    baseline = ar.installed_manifest(cfg.root)
+    changed = ar.local_changes(cfg.root, baseline)
+    if changed:
+        raise UpdateError("local_changes", "Files were modified locally: " + ", ".join(changed[:8]), files=changed[:20])
+
+    current = ver.read_version(cfg.root)
+    head = github.get_branch_head(cfg)
+    sha = head["sha"]
+    if expected_sha and expected_sha != sha:
+        raise UpdateError("release_changed", "A different release was published since the last check", sha=sha)
+
+    ar.clear_downloads(cfg)
+    dest = ar.release_zip_path(cfg, sha)
+    github.download_archive(cfg, sha, dest)
+    try:
+        archive = ar.read_release_zip(dest)
+        manifest = mf.verify_files(archive.files, current)
+        remote = json.loads(github.get_raw(cfg, sha, mf.MANIFEST_NAME).decode("utf-8"))
+        if remote.get("files_digest") != manifest["files_digest"] or remote.get("version") != manifest["version"]:
+            raise UpdateError("sha_mismatch", "The downloaded release does not match the manifest GitHub serves for that commit",
+                              api=sha)
+        plan = ar.make_plan(cfg.root, baseline, manifest)
+        if plan.conflicts:
+            raise UpdateError("local_changes", "Files were modified locally: " + ", ".join(plan.conflicts[:8]), files=plan.conflicts[:20])
+    except (UpdateError, ValueError) as exc:
+        ar.clear_downloads(cfg)
+        if isinstance(exc, ValueError):
+            raise UpdateError("manifest_invalid", f"Remote manifest unreadable: {exc}")
+        raise
+
+    pending = {
+        "mode": "archive", "sha": sha, "version": manifest["version"], "from_version": current, "from_sha": "",
+        "archive": dest.name, "requested_at": utc_now(), "files_digest": manifest["files_digest"],
+        "signature_verified": head["signature_verified"],
+    }
+    UpdateState(cfg).write_pending(pending)
+    return pending
+
+
 def cancel_pending(cfg: UpdateConfig) -> None:
     UpdateState(cfg).clear_pending()
+    ar.clear_downloads(cfg)

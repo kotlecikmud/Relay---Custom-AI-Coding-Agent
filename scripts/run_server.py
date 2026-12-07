@@ -9,6 +9,8 @@ backend.updater package), so it works even when the backend's own dependencies a
 Loop
   1. If data/update/pending.json exists (a release that the server already fetched AND verified):
        back up configuration -> move code -> pip / npm / frontend build.
+     (Two channels: a git clone is moved with `git reset --keep`; a git-free install - a ZIP of the release branch - gets
+      the files of the verified release ZIP written one by one. Both roll back automatically.)
   2. Start the server (RELAY_SUPERVISED=1) and, right after an update, wait for GET /api/health to report the
      new version. If it does not come up, the old code and the backed-up configuration are restored automatically
      and the old version is started again.
@@ -34,6 +36,7 @@ if str(ROOT) not in sys.path:
 # Import everything up-front: after the update the files on disk change, but this process keeps running the code
 # that was verified and tested with the OLD version, so a rollback never depends on half-updated modules.
 from backend.updater import applier as _applier  # noqa: E402
+from backend.updater import archive as _archive  # noqa: E402,F401
 from backend.updater import backup as _backup  # noqa: E402,F401
 from backend.updater import config as _config  # noqa: E402
 from backend.updater import errors as _errors  # noqa: E402
@@ -125,6 +128,11 @@ def main() -> int:
     applier = _applier.Applier(cfg, log)
     state = _state.UpdateState(cfg)
     log(f"Relay {_version.read_version(ROOT)} - supervisor started (Ctrl+C to stop)")
+    try:
+        if applier.recover_interrupted():      # a git-free update that was cut off half-way is rolled back first
+            log("  The interrupted update was rolled back.")
+    except Exception as exc:  # noqa: BLE001 - never stop the app from starting
+        log(f"  Could not check for an interrupted update: {exc}")
 
     while True:
         ctx = apply_pending(cfg, applier)

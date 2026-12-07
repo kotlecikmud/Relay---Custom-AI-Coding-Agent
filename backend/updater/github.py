@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any, Dict
 
 from .config import UpdateConfig
@@ -19,26 +21,73 @@ def _headers(cfg: UpdateConfig, accept: str) -> Dict[str, str]:
     return h
 
 
-def http_get(url: str, headers: Dict[str, str]) -> bytes:
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 - https URLs from config
-            return resp.read()
-    except urllib.error.HTTPError as exc:
+def _translate(exc: Exception, url: str) -> UpdateError:
+    """Map a urllib failure to a stable UpdateError code."""
+    if isinstance(exc, urllib.error.HTTPError):
         body = ""
         try:
             body = exc.read().decode("utf-8", "replace")[:300]
         except Exception:
             pass
         if exc.code == 404:
-            raise UpdateError("not_found", f"Not found: {url}")
+            return UpdateError("not_found", f"Not found: {url}")
         if exc.code in (403, 429) and ("rate limit" in body.lower() or exc.headers.get("X-RateLimit-Remaining") == "0"):
-            raise UpdateError("rate_limited", "GitHub API rate limit reached; try again later")
+            return UpdateError("rate_limited", "GitHub API rate limit reached; try again later")
         if exc.code in (401, 403):
-            raise UpdateError("unauthorized", f"GitHub refused access ({exc.code})")
-        raise UpdateError("http_error", f"GitHub answered HTTP {exc.code}")
+            return UpdateError("unauthorized", f"GitHub refused access ({exc.code})")
+        return UpdateError("http_error", f"GitHub answered HTTP {exc.code}")
+    return UpdateError("offline", f"Cannot reach GitHub: {getattr(exc, 'reason', exc)}")
+
+
+def http_get(url: str, headers: Dict[str, str]) -> bytes:
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 - https URLs from config
+            return resp.read()
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise UpdateError("offline", f"Cannot reach GitHub: {getattr(exc, 'reason', exc)}")
+        raise _translate(exc, url)
+
+
+MAX_ARCHIVE_BYTES = 300 * 1024 * 1024
+
+
+def archive_url(cfg: UpdateConfig, sha: str) -> str:
+    if cfg.archive_url:
+        return cfg.archive_url.replace("{sha}", sha)
+    return f"{cfg.api_url}/repos/{cfg.repo}/zipball/{sha}"
+
+
+def download_archive(cfg: UpdateConfig, sha: str, dest: Path) -> None:
+    """Download the release ZIP of the commit `sha` to `dest` (streamed, size-capped, written atomically)."""
+    url = archive_url(cfg, sha)
+    req = urllib.request.Request(url, headers=_headers(cfg, "application/vnd.github+json"))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp, open(tmp, "wb") as out:  # noqa: S310 - https URL from config
+            total = 0
+            while True:
+                chunk = resp.read(1024 * 256)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_ARCHIVE_BYTES:
+                    raise UpdateError("archive_invalid", "The release archive is larger than the allowed size")
+                out.write(chunk)
+        os.replace(tmp, dest)
+    except UpdateError:
+        _silent_unlink(tmp)
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        _silent_unlink(tmp)
+        raise _translate(exc, url)
+
+
+def _silent_unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def get_branch_head(cfg: UpdateConfig) -> Dict[str, Any]:

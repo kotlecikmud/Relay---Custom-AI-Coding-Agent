@@ -53,6 +53,19 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 Open your browser at `http://localhost:8000`.
 
+## Updates
+
+Relay updates itself from the `release` branch (Settings -> Updates, or `python scripts/relay_update.py --check|--apply`). The release is verified against `update-manifest.json` (SHA-256 of every file), your configuration (`.env`, database, `data/`) is backed up first, and the previous version is restored automatically if anything fails or the new version does not start. Start the app with `start.bat` / `python scripts/run_server.py` so the supervisor can apply updates between runs.
+
+There are two ways to install, and both update the same way:
+
+| Install | How | Updates |
+|---|---|---|
+| **Git clone** | `git clone -b release <repo-url>` | `git fetch` + `git reset --keep` to the verified commit |
+| **ZIP (no git needed)** | download the ZIP of the **release** branch from GitHub and unpack it | the verified release ZIP is downloaded and only the files listed in the manifest are replaced / removed |
+
+For the ZIP install: `.env`, `data/`, the virtual environment, `node_modules` and your projects are never touched; a file of the release that you edited blocks the update (nothing is changed) and is listed in the UI; the replaced files are also kept in the backup folder, and an update cut off half-way (crash, power loss) is rolled back on the next start. A ZIP of the `dev` branch has no manifest and does not update itself.
+
 ## REA (Reverse Engineer Anything) integration
 
 Relay can drive [REA](https://github.com/morluto/rea), an MCP server for reverse engineering native binaries, Electron / JavaScript

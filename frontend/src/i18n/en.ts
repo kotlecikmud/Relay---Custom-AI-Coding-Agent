@@ -66,6 +66,7 @@ export const en = {
   'upd.disabled.dev_checkout': 'This is a developer checkout (branch dev). It does not update itself — use git pull.',
   'upd.disabled.wrong_branch': 'This installation is on branch “{branch}”, not on the update channel “{channel}”. Run setup.bat to switch.',
   'upd.disabled.not_git': 'This copy was not installed with git, so it cannot update itself. Clone the repository (branch release) to enable updates.',
+  'upd.disabled.not_release': 'This copy has no release manifest (update-manifest.json), so it cannot tell which files are its own. Download the ZIP of the release branch, or clone the repository (branch release), to enable updates.',
   'upd.disabled.git_missing': 'git is not installed or not on PATH.',
   'upd.disabled.generic': 'Updates are not available for this installation.',
 
@@ -88,6 +89,8 @@ export const en = {
   'upd.err.step_failed': 'A step of the update failed; the previous version and your configuration were restored.',
   'upd.err.backup_failed': 'The configuration backup failed, so the update was not applied.',
   'upd.err.tasks_running': 'Agent tasks are running.',
+  'upd.err.archive_invalid': 'The downloaded release is not a valid archive. Nothing was changed.',
+  'upd.err.interrupted': 'The previous update was interrupted; the earlier version and your configuration were restored.',
   'upd.err.unexpected': 'The update failed unexpectedly; the previous version was restored.',
   'upd.err.generic': 'The update failed: {message}',
 

@@ -78,8 +78,22 @@ def verify_release(git: Git, sha: str, current_version: str) -> Dict[str, Any]:
     if MANIFEST_NAME not in entries:
         raise UpdateError("manifest_missing", f"{MANIFEST_NAME} is missing from the release commit")
     blobs = git.blobs(sorted(set(entries.values())))
+    return verify_files({path: blobs[obj] for path, obj in entries.items()}, current_version)
+
+
+def verify_files(contents: Dict[str, bytes], current_version: str) -> Dict[str, Any]:
+    """The same proof as `verify_release`, for a release that is NOT in a git repository (the unpacked release archive).
+
+    `contents`: relative posix path -> file bytes, for every file of the release including the manifest itself.
+    Returns the manifest or raises UpdateError.
+    """
+    for path in contents:
+        if not _safe_path(path):
+            raise UpdateError("unsafe_tree", f"Release contains an unsafe path: {path}")
+    if MANIFEST_NAME not in contents:
+        raise UpdateError("manifest_missing", f"{MANIFEST_NAME} is missing from the release")
     try:
-        manifest = json.loads(blobs[entries[MANIFEST_NAME]].decode("utf-8"))
+        manifest = json.loads(contents[MANIFEST_NAME].decode("utf-8"))
         files: Dict[str, str] = manifest["files"]
         mver: str = manifest["version"]
     except (ValueError, KeyError, UnicodeDecodeError):
@@ -87,7 +101,7 @@ def verify_release(git: Git, sha: str, current_version: str) -> Dict[str, Any]:
     if manifest.get("schema") != SCHEMA or manifest.get("app") != "relay":
         raise UpdateError("manifest_invalid", "Unsupported manifest schema")
 
-    actual = {p: sha256_bytes(blobs[o]) for p, o in entries.items() if p != MANIFEST_NAME}
+    actual = {p: sha256_bytes(c) for p, c in contents.items() if p != MANIFEST_NAME}
     missing = sorted(set(files) - set(actual))
     extra = sorted(set(actual) - set(files))
     changed = sorted(p for p in actual if p in files and actual[p] != files[p])
@@ -101,12 +115,12 @@ def verify_release(git: Git, sha: str, current_version: str) -> Dict[str, Any]:
     if files_digest(files) != manifest.get("files_digest"):
         raise UpdateError("hash_mismatch", "files_digest does not match the file list")
 
-    if "VERSION" not in actual or blobs[entries["VERSION"]].decode("utf-8").strip() != mver:
+    if "VERSION" not in actual or contents["VERSION"].decode("utf-8").strip() != mver:
         raise UpdateError("version_mismatch", "VERSION file differs from the manifest version")
     if not ver.is_valid(mver):
         raise UpdateError("bad_version", f"Invalid version in manifest: {mver!r}")
-    if "CHANGELOG.json" in entries:
-        data = cl.parse(blobs[entries["CHANGELOG.json"]].decode("utf-8"))
+    if "CHANGELOG.json" in contents:
+        data = cl.parse(contents["CHANGELOG.json"].decode("utf-8"))
         if cl.entry_for(data, mver) is None:
             raise UpdateError("version_mismatch", f"CHANGELOG.json has no entry for {mver}")
     else:

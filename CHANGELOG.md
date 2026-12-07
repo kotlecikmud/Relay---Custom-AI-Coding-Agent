@@ -2,10 +2,16 @@
 
 Generated from `CHANGELOG.json` by `scripts/release.py` - do not edit by hand.
 
-## 3.0.1 - 2026-12-06
+## 3.1.0 - 2026-12-07
 
-### Fixed
-- Rebuilt the missing client in api.ts from the backend routes in backend/api/updates.py and from how the components call it
+### Added
+- Updates now also work for installations without git: unpack the ZIP of the release branch and the app updates itself from GitHub, replacing only release files, with a configuration backup, local-change protection and automatic rollback.
+- The session header of the chat (AI provider, mode, API key details) can be collapsed.
+
+### Changed
+- Rate-limit delay: the auto mode is now called "learn". On a rate limit 0.5 s is added to the delay, learn switches itself off and the next API key is used.
+- The Git tab is disabled when the project's root folder is not a Git repository.
+- changed update system to gitless
 
 ## 3.0.0 - 2026-12-06
 

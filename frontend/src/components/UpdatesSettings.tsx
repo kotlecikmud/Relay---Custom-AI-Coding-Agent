@@ -65,7 +65,7 @@ export const UpdatesSettings: React.FC = () => {
 
   if (!status) return <div className="text-sm text-slate-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> …</div>;
 
-  const knownReasons = ['dev_checkout', 'wrong_branch', 'not_git', 'git_missing'];
+  const knownReasons = ['dev_checkout', 'wrong_branch', 'not_git', 'git_missing', 'not_release'];
   const disabledText = status.disabled_reason
     ? t((knownReasons.includes(status.disabled_reason) ? `upd.disabled.${status.disabled_reason}` : 'upd.disabled.generic') as TranslationKey,
         { branch: status.branch, channel: status.channel })
